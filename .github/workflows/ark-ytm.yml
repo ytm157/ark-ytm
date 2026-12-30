@@ -1,8 +1,7 @@
 name: ark-ytm release
 on:
   push:
-    branches: [main]
-    paths-ignore: ["bucket/**"]
+    tags: ["ark-v*"]
   schedule:
     - cron: "23 */6 * * *"
   workflow_dispatch:
@@ -16,7 +15,7 @@ concurrency:
 
 jobs:
   plan:
-    if: github.repository == 'ytm157/ark-ytm' && github.ref == 'refs/heads/main'
+    if: github.repository == 'ytm157/ark-ytm' && (github.ref == 'refs/heads/main' || (github.event_name == 'push' && !github.event.deleted))
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.plan.outputs.version }}
@@ -27,13 +26,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check latest stable release and prepare merge
+      - name: Validate release tag or check for a newer upstream stable release
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 tools/ark_ytm/release.py tag "$GITHUB_REF_NAME"
+            exit 0
+          fi
           tag=$(gh api repos/Koimsurai/Arke/releases/latest --jq .tag_name)
           python3 tools/ark_ytm/release.py plan "$tag"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -144,10 +147,11 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           gh auth setup-git
-          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          base=$(git rev-parse HEAD)
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$base"
           if [[ -f merge.bundle ]]; then git fetch ./merge.bundle HEAD; fi
-          git merge-base --is-ancestor "$GITHUB_SHA" "$SOURCE"
-          git diff --exit-code "$GITHUB_SHA" "$SOURCE" -- .github/workflows
+          git merge-base --is-ancestor "$base" "$SOURCE"
+          git diff --exit-code "$base" "$SOURCE" -- .github/workflows
           zip="package/ark-ytm-$VERSION-x64.zip"
           # Use the trusted script from main before checking out any upstream code.
           python3 tools/ark_ytm/release.py manifest "$VERSION" "$zip"
@@ -157,7 +161,13 @@ jobs:
           git update-index --add --cacheinfo "100644,$blob,bucket/ark-ytm.json"
           commit=$(git commit-tree "$(git write-tree)" -p "$SOURCE" -m "scoop: ark-ytm $VERSION")
           tag="ark-v$VERSION"
-          git push --atomic origin "$SOURCE:refs/heads/main" "$SOURCE:refs/tags/$tag"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "$tag"
+            git fetch --no-tags origin "refs/tags/$tag"
+            test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE"
+          else
+            git push --atomic origin "$SOURCE:refs/heads/main" "$SOURCE:refs/tags/$tag"
+          fi
           gh release create "$tag" "$zip" "$zip.sha256" --verify-tag --latest \
             --title "ark-ytm $VERSION" --notes "Windows x64 · Based on Arke v${VERSION%.*}. Independent modified build. Install with Scoop from ytm157/ark-ytm."
           git push origin "$commit:refs/heads/main"

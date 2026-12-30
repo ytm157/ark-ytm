@@ -31,13 +31,43 @@ def output(name, value):
         print(f"{name}={value}", file=stream)
 
 
+def published_version():
+    previous = json.loads(MANIFEST.read_text(encoding="utf-8"))["version"] if MANIFEST.exists() else "0.0.0.0"
+    return parts(previous, 4)
+
+
+def verify_version(version):
+    cargo = Path("Cargo.toml").read_text(encoding="utf-8")
+    package = cargo.split("[workspace.package]", 1)[1].split("\n[", 1)[0]
+    if not re.search(r'^version\s*=\s*"' + re.escape(version) + r'"\s*$', package, re.M):
+        raise ValueError("Workspace version and upstream release do not match")
+
+
+def plan_tag(tag):
+    if not tag.startswith("ark-v"):
+        raise ValueError("Expected ark-vMAJOR.MINOR.PATCH.REVISION")
+    version = tag[5:]
+    numbers = parts(version, 4)
+    if not numbers[-1] or numbers <= published_version():
+        raise ValueError("Expected a new release with a positive revision")
+    verify_version(version.rsplit(".", 1)[0])
+    head = git("rev-parse", "HEAD")
+    tagged = git("rev-parse", f"refs/tags/{tag}^{{commit}}")
+    if head != tagged or head != git("rev-parse", "refs/remotes/origin/main"):
+        raise ValueError("Tag the current main commit to publish")
+    output("sha", head)
+    output("version", version)
+
+
 def plan(tag):
     if not tag.startswith("v"):
         raise ValueError("Expected an upstream stable release tag")
     version = tag[1:]
     current = parts(version, 3)
-    previous = json.loads(MANIFEST.read_text(encoding="utf-8"))["version"] if MANIFEST.exists() else "0.0.0.0"
-    old = parts(previous, 4)
+    old = published_version()
+    if current == old[:3]:
+        print(f"No new upstream stable release ({tag})")
+        return
     if current < old[:3]:
         raise ValueError("Refusing to downgrade the fork")
     base = git("rev-parse", "HEAD")
@@ -53,20 +83,10 @@ def plan(tag):
         if conflicts:
             raise RuntimeError("Resolve upstream conflicts before releasing:\n" + conflicts)
         git("commit", "-m", f"Merge upstream Arke {tag}")
-    cargo = Path("Cargo.toml").read_text(encoding="utf-8")
-    package = cargo.split("[workspace.package]", 1)[1].split("\n[", 1)[0]
-    if not re.search(r'^version\s*=\s*"' + re.escape(version) + r'"\s*$', package, re.M):
-        raise ValueError("Workspace version and upstream release do not match")
+    verify_version(version)
     head = git("rev-parse", "HEAD")
-    last = f"ark-v{previous}"
-    if old[:3] == current and git("tag", "-l", last):
-        published = git("rev-parse", last + "^{commit}")
-        latest_source = git("log", "-1", "--format=%H", "--", ".", ":(exclude)bucket/**")
-        if published == latest_source or (published == head):
-            print(f"Already published {previous}")
-            return
     # A prior run may have uploaded its ZIP but failed to update the bucket.
-    revisions = [old[-1] if old[:3] == current else 0]
+    revisions = [0]
     for existing in git("tag", "-l", f"ark-v{version}.*").splitlines():
         revisions.append(parts(existing[5:], 4)[-1])
     number = f"{version}.{max(revisions) + 1}"
@@ -107,7 +127,9 @@ def manifest(version, archive):
 if __name__ == "__main__":
     if sys.argv[1] == "plan":
         plan(sys.argv[2])
+    elif sys.argv[1] == "tag":
+        plan_tag(sys.argv[2])
     elif sys.argv[1] == "manifest":
         manifest(sys.argv[2], Path(sys.argv[3]))
     else:
-        sys.exit("Expected plan or manifest")
+        sys.exit("Expected plan, tag or manifest")
