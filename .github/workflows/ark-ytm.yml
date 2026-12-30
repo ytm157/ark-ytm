@@ -1,0 +1,163 @@
+name: ark-ytm release
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["bucket/**"]
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ark-ytm-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'ytm157/ark-ytm' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+      merged: ${{ steps.plan.outputs.merged }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check latest stable release and prepare merge
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          tag=$(gh api repos/Koimsurai/Arke/releases/latest --jq .tag_name)
+          python3 tools/ark_ytm/release.py plan "$tag"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.merged == 'yes'
+        with:
+          name: upstream-merge
+          path: merge.bundle
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [test, build]
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      SOURCE: ${{ needs.plan.outputs.sha }}
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.merged == 'yes'
+        with:
+          name: upstream-merge
+      - name: Check out candidate
+        shell: bash
+        run: |
+          if [[ -f merge.bundle ]]; then git fetch ./merge.bundle HEAD; fi
+          git checkout --detach "$SOURCE"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ark-ytm-${{ matrix.job }}
+      - name: Test virtual folders
+        if: matrix.job == 'test'
+        run: cargo test --locked -p arke-app --lib -- virtual_folders --test-threads=1
+      - name: Build Windows x64
+        if: matrix.job == 'build'
+        shell: bash
+        env:
+          ARK_YTM_BUILD_COPY: "1"
+          ARKE_VERSION: ${{ needs.plan.outputs.version }}
+          ARKE_CHANNEL: stable
+          ARKE_COMMIT: ${{ needs.plan.outputs.sha }}
+          ARKE_RELEASES_REPO: ""
+        run: |
+          python tools/ark_ytm/brand.py
+          cargo run --locked -p genicon
+          cargo build --locked --release --bin arke
+          mkdir dist
+          cp target/release/arke.exe dist/ark-ytm.exe
+          cp NOTICE LICENSE THIRD_PARTY_LICENSES.md THIRD_PARTY_NOTICES.md dist/
+          printf 'ark-ytm %s, modified %s, based on Arke.\nSource: https://github.com/ytm157/ark-ytm/tree/%s\n' \
+            "$VERSION" "$(date -u +%F)" "$SOURCE" > dist/ABOUT.txt
+          touch dist/portable
+      - name: Check product version and package
+        if: matrix.job == 'build'
+        shell: pwsh
+        run: |
+          $info = (Get-Item dist/ark-ytm.exe).VersionInfo
+          if ($info.ProductVersion -ne $env:VERSION -or $info.ProductName -ne 'ark-ytm') {
+            throw "Unexpected executable identity or version"
+          }
+          Compress-Archive -Path dist/* -DestinationPath "ark-ytm-$env:VERSION-x64.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.job == 'build'
+        with:
+          name: windows-x64
+          path: ark-ytm-*-x64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      SOURCE: ${{ needs.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.merged == 'yes'
+        with:
+          name: upstream-merge
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: package
+      - name: Publish tested source and versioned archive, then update Scoop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if [[ -f merge.bundle ]]; then git fetch ./merge.bundle HEAD; fi
+          git merge-base --is-ancestor "$GITHUB_SHA" "$SOURCE"
+          git diff --exit-code "$GITHUB_SHA" "$SOURCE" -- .github/workflows
+          zip="package/ark-ytm-$VERSION-x64.zip"
+          # Use the trusted script from main before checking out any upstream code.
+          python3 tools/ark_ytm/release.py manifest "$VERSION" "$zip"
+          git add -f bucket/ark-ytm.json
+          blob=$(git rev-parse :bucket/ark-ytm.json)
+          git read-tree "$SOURCE"
+          git update-index --add --cacheinfo "100644,$blob,bucket/ark-ytm.json"
+          commit=$(git commit-tree "$(git write-tree)" -p "$SOURCE" -m "scoop: ark-ytm $VERSION")
+          tag="ark-v$VERSION"
+          git push --atomic origin "$SOURCE:refs/heads/main" "$SOURCE:refs/tags/$tag"
+          gh release create "$tag" "$zip" "$zip.sha256" --verify-tag --latest \
+            --title "ark-ytm $VERSION" --notes "Windows x64 · Based on Arke v${VERSION%.*}. Independent modified build. Install with Scoop from ytm157/ark-ytm."
+          git push origin "$commit:refs/heads/main"
