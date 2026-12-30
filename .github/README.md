@@ -18,7 +18,9 @@ scoop update
 scoop update ark-ytm
 ```
 
-也可下载 [GitHub Releases](https://github.com/ytm157/ark-ytm/releases/latest) 的 x64 压缩包。解压后运行 `ark-ytm.exe`，保留同目录的 `portable` 标记。程序使用自己的图标、应用 ID 和配置目录。Scoop 在 `persist\ark-ytm\data` 下保留配置和虚拟文件夹，更新由 Scoop 管理。旧版配置不会自动导入。
+也可下载 [GitHub Releases](https://github.com/ytm157/ark-ytm/releases/latest) 的 x64 压缩包。解压后运行 `ark-ytm.exe`，保留同目录的 `portable` 标记。程序使用自己的图标、应用 ID 和配置目录。Scoop 默认在 `persist\ark-ytm\data` 下保留配置和虚拟文件夹，更新由 Scoop 管理。旧版配置不会自动导入。
+
+如需接管文件夹和 `Win+E`，请在首次安装前将配置放在 `%APPDATA%\ark-ytm\settings.json`。检测到这份配置且不存在 Scoop 的 `persist\ark-ytm\data` 时，用户级安装和更新会使用常规模式。已有便携数据优先保留。
 
 ## 版本与构建
 
