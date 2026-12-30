@@ -453,9 +453,13 @@ fn portable_virtual_folders_open_edit_and_restore_from_history(cx: &mut TestAppC
     assert!(!drawn(cx, "vf-child-2"));
     ws.update_in(cx, |ws, w, cx| ws.go_in_history(true, w, cx));
     wait_until(cx, &view, "first catalog", |v| v.tab_title() == "First");
-    refresh(cx);
+    // Check durable state separately from the frame that presents it.
+    let saved = std::fs::read_to_string(first).unwrap();
+    assert!(saved.contains("Travel"), "catalog read after Back: {saved}");
+    super::kit::draw_until(cx, "restored virtual subfolder", |cx| {
+        drawn(cx, "vf-child-2")
+    });
     assert!(drawn(cx, "vf-child-2"));
-    assert!(std::fs::read_to_string(first).unwrap().contains("Travel"));
     assert_eq!(std::fs::read(second).unwrap(), initial_bytes());
 }
 

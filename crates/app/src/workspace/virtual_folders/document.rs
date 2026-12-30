@@ -176,20 +176,41 @@ pub(super) fn save(path: &Path, original: &mut Vec<u8>, data: Catalog) -> io::Re
     if &bytes == original {
         return Ok(());
     }
+    // On Windows a short-lived reader without delete sharing prevents atomic
+    // replacement. Retry on this document's worker, keeping the queue ordered.
+    // Always compare with the original again after waiting for the lock.
+    #[cfg(windows)]
+    for delay in [10, 25, 50, 100, 200, 400] {
+        match replace(path, original, &bytes) {
+            Ok(()) => {
+                *original = bytes;
+                return Ok(());
+            }
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    replace(path, original, &bytes)?;
+    *original = bytes;
+    Ok(())
+}
+
+fn replace(path: &Path, original: &[u8], bytes: &[u8]) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(invalid)?)?;
-    temp.write_all(&bytes)?;
+    temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
     if fs::metadata(path)?.permissions().readonly() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    if read(path)? != *original {
+    if read(path)? != original {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             t!("vf.conflict").into_owned(),
         ));
     }
     temp.persist(path).map_err(|e| e.error)?;
-    *original = bytes;
     Ok(())
 }
 
@@ -203,6 +224,50 @@ mod tests {
         data.add(ROOT, vec![item.to_owned()]);
         assert!(data.update_link(ROOT, item, Edit::Alias("海景".into())));
         data
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_save_rechecks_contents_after_a_transient_lock() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("locked.arkfolder");
+        let mut original = initial_bytes();
+        fs::write(&file, &original).unwrap();
+        let data = single(&file, &dir.path().join("a.jpg"));
+        for conflict in [false, true] {
+            let mut changed = data.clone();
+            if conflict {
+                changed.create(Some(ROOT), "other");
+            }
+            // Keep the original readable but prevent replacing it.
+            let mut reader = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(1)
+                .open(&file)
+                .unwrap();
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if conflict {
+                    reader.write_all(b"external").unwrap();
+                }
+                drop(reader);
+            });
+            let result = save(&file, &mut original, changed);
+            release.join().unwrap();
+            if conflict {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                assert!(read(&file).unwrap().starts_with(b"external"));
+            } else {
+                result.unwrap();
+                assert_eq!(read(&file).unwrap(), original);
+                assert_eq!(
+                    decode(&file, &original).unwrap().folders[&ROOT].links.len(),
+                    1
+                );
+            }
+        }
     }
 
     #[test]
