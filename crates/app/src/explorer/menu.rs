@@ -205,6 +205,7 @@ pub(crate) enum MenuCommand {
     CopyRelativePath,
     NewFolder,
     NewTextFile,
+    NewVirtualFolder,
     /// A folder's "New" › "Shortcut": an empty shortcut given to Windows' wizard (#735).
     NewShortcut,
     /// A folder's "New": the file type at this place in the menu's list (`new_types.rs`, #735).

@@ -18,9 +18,15 @@ use crate::settings::SettingsStore;
 use crate::shelf::ShelfStore;
 
 /// Items that were renamed together: the old path of each, by its key, and the new one.
+#[derive(Clone)]
 pub(crate) struct Renames(HashMap<String, PathBuf>);
 
 impl Renames {
+    pub(super) fn affects_children(&self, root: &Path) -> bool {
+        let root = arke_core::path::key(root);
+        self.0.keys().any(|p| arke_core::path::key_within(p, &root))
+    }
+
     pub(super) fn new<'a>(renamed: impl IntoIterator<Item = (&'a Path, &'a Path)>) -> Self {
         Self(
             renamed

@@ -1,14 +1,21 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 //! The tree is mounted in the sidebar. The reference list has its own focus
 //! scope so file-list actions (especially Delete) never target the original.
 mod catalog;
 mod columns;
+mod document;
 mod history;
 mod inline;
 mod listing;
 mod menu;
+mod portable;
+pub(crate) use document::{initial_bytes, is_file};
+pub(crate) use portable::register;
 mod toolbar;
 mod tree;
 
@@ -66,6 +73,7 @@ pub(crate) struct Location {
     pub(crate) panel: Entity<Panel>,
     pub(crate) title: SharedString,
     pub(super) id: Option<Id>,
+    pub(super) source: Option<PathBuf>,
     selected: Option<PathBuf>,
     _watch: gpui::Subscription,
 }
@@ -101,11 +109,11 @@ pub(crate) struct Panel {
 impl Panel {
     fn new(
         workspace: WeakEntity<Workspace>,
+        store: Entity<Store>,
         focus: FocusHandle,
         shell: Arc<dyn crate::shell::Shell>,
         cx: &mut App,
     ) -> Entity<Self> {
-        let store = Store::global(cx);
         cx.new(|cx| {
             cx.subscribe(&store, |this: &mut Self, _, moves: &super::Renames, _| {
                 if let Some(new) = this
@@ -123,7 +131,7 @@ impl Panel {
                     .active
                     .is_some_and(|id| !data.folders.contains_key(&id))
                 {
-                    this.active = None;
+                    this.active = this.root(cx);
                     this.mode = Some(Mode::Browse);
                     this.input_watch = None;
                     this.inline = None;
@@ -160,7 +168,7 @@ impl Panel {
                 mode: None,
                 details: HashMap::new(),
                 forward: false,
-                resizing: Default::default(),
+                resizing: crate::explorer::Resizing::default(),
                 menu: None,
                 sort: Col::Name,
                 widths: HashMap::new(),
@@ -189,10 +197,35 @@ impl Panel {
             .map_or(&[], |folder| folder.links.as_slice())
     }
 
+    fn source(&self, cx: &App) -> Option<PathBuf> {
+        self.store
+            .read(cx)
+            .document
+            .as_ref()
+            .map(|d| d.path.clone())
+    }
+    fn root(&self, cx: &App) -> Option<Id> {
+        self.store
+            .read(cx)
+            .document
+            .as_ref()
+            .map(|_| document::ROOT)
+    }
+    fn editable(&self, cx: &App) -> bool {
+        self.child.is_some() || self.active != self.root(cx)
+    }
+    fn detached(&self, path: &std::path::Path, cx: &App) -> bool {
+        self.links(cx).iter().any(|l| l.path == path && l.detached)
+    }
     fn scan_files(&mut self, cx: &mut Context<Self>) {
         self.scan += 1;
         let scan = self.scan;
-        let paths: Vec<_> = self.links(cx).iter().map(|l| l.path.clone()).collect();
+        let file = self.source(cx);
+        let paths: Vec<_> = self
+            .links(cx)
+            .iter()
+            .map(|l| (l.path.clone(), l.detached))
+            .collect();
         if paths.is_empty() {
             self.details.clear();
             return;
@@ -200,7 +233,10 @@ impl Panel {
         let task = crate::ask::on_thread("vf-check", move || {
             paths
                 .into_iter()
-                .map(|path| {
+                .map(|(path, detached)| {
+                    if detached || file.as_ref().is_some_and(|f| !document::allowed(f, &path)) {
+                        return (path, None);
+                    }
                     let entry = path.metadata().ok().map(|m| {
                         let kind = if m.is_dir() {
                             arke_core::EntryKind::Dir
@@ -258,7 +294,9 @@ impl Panel {
 
     fn show(&mut self, id: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
         self.load_widths(cx);
-        self.active = id.filter(|id| self.store.read(cx).data.folders.contains_key(id));
+        self.active = id
+            .filter(|id| self.store.read(cx).data.folders.contains_key(id))
+            .or_else(|| self.root(cx));
         self.mode = Some(Mode::Browse);
         self.input_watch = None;
         self.inline = None;
@@ -285,6 +323,10 @@ impl Panel {
             .update(cx, |ws, cx| ws.go_in_history(false, w, cx));
     }
     fn up(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active == self.root(cx) {
+            self.back(w, cx);
+            return;
+        }
         if let Some(id) = self.active {
             let parent = self
                 .store
@@ -300,6 +342,9 @@ impl Panel {
     }
 
     fn start(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(mode, Mode::Rename | Mode::Move | Mode::Delete) && !self.editable(cx) {
+            return;
+        }
         self.request += 1;
         self.message.clear();
         if mode == Mode::New {
@@ -327,8 +372,7 @@ impl Panel {
             let text = self
                 .selected
                 .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
+                .map_or_else(String::new, |p| p.display().to_string());
             self.input.update(cx, |input, cx| {
                 input.set_text(text, cx);
                 input.select_all_text(cx);
@@ -365,7 +409,6 @@ impl Panel {
         match (self.mode, target) {
             (Some(Mode::Relink), Some(_)) => {
                 self.resolve(PathBuf::from(text), true, window, cx);
-                return;
             }
             (Some(Mode::Delete), Some(id)) => {
                 if !self.edit(
@@ -379,7 +422,7 @@ impl Panel {
                 }
                 self.go(parent, window, cx);
             }
-            _ => return,
+            _ => (),
         }
     }
 
@@ -400,7 +443,13 @@ impl Panel {
         }
         self.request += 1;
         let request = self.request;
+        let file = self.source(cx);
+        let detached = !relink && self.detached(&path, cx);
+        let source = file.clone();
         let probe = crate::ask::on_thread("vf-path", move || {
+            if detached || file.as_ref().is_some_and(|f| !document::allowed(f, &path)) {
+                return (path, None);
+            }
             let kind = path.metadata().map(|m| m.is_dir()).ok();
             (path, kind)
         });
@@ -409,14 +458,19 @@ impl Panel {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if request != this.request
+                if source != this.source(cx)
+                    || request != this.request
                     || this.selected.as_ref() != Some(&old)
                     || this.active != Some(id)
                 {
                     return;
                 }
                 let Some(is_dir) = kind else {
-                    this.message = t!("vf.missing").into_owned();
+                    this.message = if relink && source.is_some() {
+                        t!("vf.outside").into_owned()
+                    } else {
+                        t!("vf.missing").into_owned()
+                    };
                     if !relink {
                         this.details.insert(path, None);
                     }
@@ -431,6 +485,9 @@ impl Panel {
                     let _ = this.workspace.update(cx, |ws, cx| {
                         if is_dir {
                             ws.navigate_active(path, window, cx);
+                        } else if is_file(&path) {
+                            let view = ws.active_view().clone();
+                            Location::open_file(&view, path, None, None, true, window, cx);
                         } else {
                             ws.open_with_shell(path, cx);
                         }
@@ -455,6 +512,7 @@ impl Panel {
             return self.close(window, cx);
         };
         let name = folder.name.clone();
+        let parent = parent.or_else(|| self.root(cx));
         if self.edit(|data| data.change(id, parent, &name), cx) {
             self.show(self.active, window, cx);
         }
@@ -480,13 +538,7 @@ impl Panel {
                 return;
             }
         }
-        if self.mode != Some(Mode::Browse) {
-            if key == "escape" {
-                self.cancel(w, cx);
-            } else {
-                return;
-            }
-        } else {
+        if self.mode == Some(Mode::Browse) {
             match key {
                 "escape" => {
                     self.selected = None;
@@ -503,14 +555,18 @@ impl Panel {
                 "delete" => self.remove(cx),
                 "f2" if self.selected.is_some() => self.start(Mode::Alias, w, cx),
                 "f2" if self.child.is_some() || self.active.is_some() => {
-                    self.start(Mode::Rename, w, cx)
+                    self.start(Mode::Rename, w, cx);
                 }
                 "f5" => self.scan_files(cx),
                 "n" if e.keystroke.modifiers.control && e.keystroke.modifiers.shift => {
-                    self.start(Mode::New, w, cx)
+                    self.start(Mode::New, w, cx);
                 }
                 _ => return,
             }
+        } else if key == "escape" {
+            self.cancel(w, cx);
+        } else {
+            return;
         }
         cx.stop_propagation();
     }

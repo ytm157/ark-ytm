@@ -1,4 +1,7 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 //! Drive the same sidebar, drop targets and focused Delete key as the user.
@@ -84,7 +87,7 @@ fn virtual_folders_replace_the_active_list_and_navigate_in_place(cx: &mut TestAp
     key(cx, "enter");
     assert!(drawn(cx, "vf-crumb-2"));
     view.update(cx, |v, cx| {
-        v.navigate(std::path::PathBuf::from(r"C:\w"), NavKind::New, cx)
+        v.navigate(std::path::PathBuf::from(r"C:\w"), NavKind::New, cx);
     });
     refresh(cx);
     assert!(!drawn(cx, "vf-pane"));
@@ -376,4 +379,116 @@ fn virtual_folders_new_rows_keep_unique_default_names_on_escape(cx: &mut TestApp
     assert_eq!(name, Some(format!("{} (2)", t!("ops.new_folder_name"))));
     key(cx, "escape");
     assert!(drawn(cx, "vf-child-2"));
+}
+
+#[gpui::test]
+fn portable_virtual_folders_open_edit_and_restore_from_history(cx: &mut TestAppContext) {
+    use crate::workspace::virtual_folders::initial_bytes;
+    use gpui::px;
+    // External drops from the system temp folder are intentionally refused
+    // by the drop policy. Use two ordinary, automatically removed directories.
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let root = temp.path();
+    let first = root.join("First.arkfolder");
+    let second = root.join("Second.arkfolder");
+    for path in [&first, &second] {
+        std::fs::write(path, initial_bytes()).unwrap();
+    }
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        root,
+        vec![file("First.arkfolder", 1), file("Second.arkfolder", 1)],
+    );
+    let (ws, cx) = setup_workspace_with(
+        cx,
+        fs,
+        Arc::new(FakeShell::default()),
+        root.to_str().unwrap(),
+    );
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "initial", loaded(root.to_str().unwrap()));
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    refresh(cx);
+    let at = bounds(cx, "name:First.arkfolder").center();
+    super::kit::double_click_at(cx, at);
+    wait_until(cx, &view, "portable root", |v| v.virtual_folder.is_some());
+    refresh(cx);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tab_title().to_string()),
+        "First"
+    );
+    assert!(!drawn(cx, &format!("vf-button-{}", t!("vf.del"))));
+    let outside = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let photo = root.join("inside.jpg");
+    let other = outside.path().join("outside.jpg");
+    let album = root.join("Album");
+    std::fs::create_dir(&album).unwrap();
+    std::fs::write(&photo, b"original").unwrap();
+    std::fs::write(&other, b"outside").unwrap();
+    let position = bounds(cx, "vf-pane").center();
+    cx.simulate_event(gpui::FileDropEvent::Entered {
+        position,
+        paths: gpui::ExternalPaths(vec![photo.clone(), album, other, first.clone()].into()),
+    });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position });
+    cx.run_until_parked();
+    cx.simulate_event(gpui::FileDropEvent::Submit { position });
+    wait(cx, "only the two in-root references are saved", |_| {
+        std::fs::read_to_string(&first)
+            .is_ok_and(|s| s.contains("inside.jpg") && s.contains("Album"))
+    });
+    refresh(cx);
+    assert!(drawn(cx, "vf-link-1"));
+    assert!(!drawn(cx, "vf-link-2"));
+    let saved = std::fs::read_to_string(&first).unwrap();
+    assert!(!saved.contains("outside.jpg") && !saved.contains("First.arkfolder"));
+    assert_eq!(std::fs::read(photo).unwrap(), b"original");
+    press(cx, &format!("vf-button-{}", t!("vf.sub")));
+    cx.simulate_input("Travel");
+    key(cx, "enter");
+    assert!(drawn(cx, "vf-child-2"));
+    view.update(cx, |v, cx| v.open_file_elsewhere(second.clone(), cx));
+    wait_until(cx, &view, "second catalog", |v| v.tab_title() == "Second");
+    refresh(cx);
+    assert!(!drawn(cx, "vf-child-2"));
+    ws.update_in(cx, |ws, w, cx| ws.go_in_history(true, w, cx));
+    wait_until(cx, &view, "first catalog", |v| v.tab_title() == "First");
+    refresh(cx);
+    assert!(drawn(cx, "vf-child-2"));
+    assert!(std::fs::read_to_string(first).unwrap().contains("Travel"));
+    assert_eq!(std::fs::read(second).unwrap(), initial_bytes());
+}
+
+#[gpui::test]
+fn portable_virtual_folders_create_with_a_unique_name_and_valid_template(cx: &mut TestAppContext) {
+    use crate::workspace::virtual_folders::initial_bytes;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let stem = t!("vf.file");
+    let first = format!("{stem}.arkfolder");
+    let second = format!("{stem} (2).arkfolder");
+    let fs = FakeFs::new();
+    fs.insert_dir(root, vec![file(&first, 1)]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(
+        cx,
+        Arc::clone(&fs),
+        Arc::clone(&shell),
+        root.to_str().unwrap(),
+    );
+    wait_until(cx, &view, "initial", loaded(root.to_str().unwrap()));
+    wait_watcher(&fs, root);
+    super::right_click(&view, cx, None);
+    run_command(&view, cx, MenuCommand::NewVirtualFolder);
+    wait_until(cx, &view, "rename portable file", |v| {
+        v.renaming.as_ref().is_some_and(|r| *r.name == second)
+    });
+    assert_eq!(
+        *shell.filled.lock(),
+        [(
+            root.join(&second),
+            crate::shell::NewFill::Data(initial_bytes())
+        )]
+    );
 }

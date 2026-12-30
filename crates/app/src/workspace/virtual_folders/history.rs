@@ -1,4 +1,7 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 //! Keep virtual visits in the ordinary pane history, including the original
@@ -10,6 +13,7 @@ use arke_core::NavKind;
 impl Location {
     pub(crate) fn snapshot(&self) -> arke_core::Location {
         arke_core::Location::VirtualFolder {
+            source: self.source.clone(),
             id: self.id,
             title: self.title.to_string(),
             selected: self.selected.clone(),
@@ -28,7 +32,7 @@ impl Location {
         }
         ws.drop_shown_page();
         let view = ws.active_view().clone();
-        Self::install(&view, id, None, Some(mode), window, cx);
+        Self::install(&view, Store::global(cx), id, None, Some(mode), window, cx);
     }
 
     pub(in crate::workspace) fn restore(
@@ -38,11 +42,54 @@ impl Location {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        Self::install(view, id, selected, None, window, cx);
+        Self::install(view, Store::global(cx), id, selected, None, window, cx);
+    }
+
+    pub(in crate::workspace) fn open_file(
+        view: &Entity<Explorer>,
+        path: PathBuf,
+        id: Option<Id>,
+        selected: Option<PathBuf>,
+        new: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let start = new.then_some(Mode::Browse);
+        if let Some(store) = Store::existing(&path, cx) {
+            Self::install(view, store, id, selected, start, window, cx);
+            return;
+        }
+        let load = Store::load(path.clone(), cx);
+        let before = view.read(cx).here();
+        let view = view.downgrade();
+        cx.spawn_in(window, async move |ws, cx| {
+            let result = load.await;
+            let _ = ws.update_in(cx, |_, window, cx| {
+                let Some(view) = view.upgrade() else { return };
+                if view.read(cx).here() != before {
+                    return;
+                }
+                match result {
+                    Ok(store) => {
+                        let shared = store.share(&path, cx);
+                        Self::install(&view, shared, id, selected, start, window, cx);
+                    }
+                    Err(error) => view.update(cx, |e, cx| {
+                        e.error = Some(
+                            t!("error.open_failed", name = path.display(), error = error)
+                                .into_owned(),
+                        );
+                        cx.notify();
+                    }),
+                }
+            });
+        })
+        .detach();
     }
 
     fn install(
         view: &Entity<Explorer>,
+        store: Entity<Store>,
         id: Option<Id>,
         selected: Option<PathBuf>,
         start: Option<Mode>,
@@ -53,6 +100,7 @@ impl Location {
         view.update(cx, |e, cx| {
             let panel = Panel::new(
                 workspace,
+                store,
                 e.focus_handle(cx),
                 Arc::clone(&e.services.shell),
                 cx,
@@ -79,9 +127,11 @@ impl Location {
                 };
                 let title = panel.title(cx);
                 let changed = here.id != panel.active;
-                let renamed = here.title != title;
+                let source = panel.source(cx);
+                let renamed = here.title != title || here.source != source;
                 let from = changed.then(|| here.snapshot());
-                here.selected = panel.selected.clone();
+                here.selected.clone_from(&panel.selected);
+                here.source = source;
                 here.title = title;
                 here.id = panel.active;
                 if let Some(from) = from {
@@ -93,6 +143,7 @@ impl Location {
                 }
             });
             let here = Self {
+                source: panel.read(cx).source(cx),
                 title: panel.read(cx).title(cx),
                 id: panel.read(cx).active,
                 selected: panel.read(cx).selected.clone(),
@@ -102,7 +153,7 @@ impl Location {
             if start.is_some()
                 && e.virtual_folder
                     .as_ref()
-                    .is_none_or(|old| old.id != here.id)
+                    .is_none_or(|old| old.id != here.id || old.source != here.source)
             {
                 let from = e.here();
                 Self::record(e, from, &here.snapshot(), cx);
@@ -122,6 +173,7 @@ impl Location {
         if from.is_some() {
             e.history.commit(NavKind::New, from, target);
             cx.emit(ExplorerEvent::VirtualFolder {
+                source: None,
                 id: None,
                 selected: None,
                 kind: NavKind::New,

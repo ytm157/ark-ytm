@@ -300,6 +300,43 @@ impl Explorer {
     }
 }
 
+impl Explorer {
+    fn render_virtual_folder(
+        &self,
+        location: &crate::workspace::virtual_folders::Location,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Keep the normal pane boundaries and focus, without physical file actions.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .ui_font()
+            .on_any_mouse_down(
+                cx.listener(|this, _: &MouseDownEvent, _, cx| this.activate_on_press(cx)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .mr(self.paper_margin_right())
+                    .mb(theme::paper_gap())
+                    .rounded(theme::r_paper())
+                    .bg(theme::paper())
+                    .shadow(theme::elev_2())
+                    .children(super::backdrop::layer(window, cx))
+                    .children((self.pane.split && self.pane.active).then(active_tint))
+                    .child(location.panel.clone())
+                    .children((self.pane.split && self.pane.active).then(active_outline)),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
@@ -313,33 +350,7 @@ impl Render for Explorer {
         self.media
             .update(cx, |m, cx| m.drawing(window_id, view, cx));
         if let Some(location) = &self.virtual_folder {
-            // Keep the normal pane boundaries and focus, without physical file actions.
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .ui_font()
-                .on_any_mouse_down(
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| this.activate_on_press(cx)),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .mr(self.paper_margin_right())
-                        .mb(theme::paper_gap())
-                        .rounded(theme::r_paper())
-                        .bg(theme::paper())
-                        .shadow(theme::elev_2())
-                        .children(super::backdrop::layer(window, cx))
-                        .children((self.pane.split && self.pane.active).then(active_tint))
-                        .child(location.panel.clone())
-                        .children((self.pane.split && self.pane.active).then(active_outline)),
-                )
-                .into_any_element();
+            return self.render_virtual_folder(location, window, cx);
         }
         self.before_render(window, cx);
         let searching = self.search_box_state(window, cx) == layout::SearchBox::Typing;

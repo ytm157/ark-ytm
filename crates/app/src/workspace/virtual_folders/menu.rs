@@ -1,4 +1,7 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 //! Reference commands never dispatch the shell's rename or delete actions.
@@ -45,11 +48,18 @@ impl Panel {
         let Some(path) = self.selected.clone() else {
             return;
         };
+        if self.detached(&path, cx)
+            || (self.root(cx).is_some() && !matches!(self.details.get(&path), Some(Some(_))))
+        {
+            self.message = t!("vf.missing").into_owned();
+            cx.notify();
+            return;
+        }
         let _ = self.workspace.update(cx, |ws, cx| {
             ws.drop_shown_page();
             if let Some((parent, name)) = arke_core::path::folder_and_name(&path) {
                 ws.active_view().update(cx, |e, cx| {
-                    e.navigate_selecting(parent, arke_core::NavKind::New, Some(name.into()), cx)
+                    e.navigate_selecting(parent, arke_core::NavKind::New, Some(name.into()), cx);
                 });
             }
             ws.focus_active(w, cx);
@@ -126,7 +136,7 @@ impl Panel {
                     |s, _, c| s.scan_files(c),
                 ));
             }
-            if self.child.is_some() || self.active.is_some() {
+            if self.editable(cx) {
                 items.push((
                     "vf-rename",
                     Icon::Rename,

@@ -408,6 +408,7 @@ menu_entries! {
         C::DropRecycle | C::DropDelete | C::ClearHistory => plain().glyph(Icon::Trash),
         C::DeleteForever => plain().glyph(Icon::Trash).takes_away(),
         C::NewFolder => plain().glyph(Icon::FolderPlus).id("new_folder").puts_in(),
+        C::NewVirtualFolder => plain().glyph(Icon::Subfolders).puts_in(),
         C::NewTextFile | C::NewFileIn => plain().glyph(Icon::Plus).puts_in(),
         C::NewShortcut => plain().glyph(Icon::External).local(),
         C::NewOfType(_) | C::Shell(_) => plain().local(),

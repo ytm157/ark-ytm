@@ -1,4 +1,7 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 use super::*;
@@ -32,7 +35,7 @@ impl Panel {
             _ => current.map_or(0, |i| (i + 1).min(last)),
         };
         self.child = rows[index].child;
-        self.selected = rows[index].path.clone();
+        self.selected.clone_from(&rows[index].path);
         self.scroll.scroll_to_item(index);
         self.message.clear();
         cx.notify();
@@ -67,7 +70,7 @@ impl Panel {
         }
         for (index, link) in self.links(cx).iter().enumerate() {
             let detail = self.details.get(&link.path);
-            let missing = matches!(detail, Some(None));
+            let missing = link.detached || matches!(detail, Some(None));
             let entry = detail.and_then(Option::as_ref);
             let folder = entry.is_some_and(arke_core::Entry::is_dir_like);
             rows.push(Row {
@@ -108,6 +111,35 @@ impl Panel {
         rows
     }
 
+    fn location_cell(&self, path: String, index: usize, cx: &Context<Self>) -> AnyElement {
+        let clipped = !path.is_empty()
+            && cx
+                .text_system()
+                .line_wrapper(theme::ui_font_at(gpui::FontWeight::NORMAL), theme::fs_14())
+                .should_truncate_line(
+                    &path,
+                    self.width(Col::Location),
+                    "",
+                    gpui::TruncateFrom::End,
+                )
+                .is_some();
+        self.cell(Col::Location)
+            .text_color(theme::text_muted())
+            .h_full()
+            .child(div().truncate().child(path.clone()))
+            .when(!path.is_empty(), |d| {
+                d.debug_selector(move || format!("vf-location-{index}"))
+            })
+            .map(|d| {
+                if clipped {
+                    d.id(("vf-location", index))
+                        .tooltip(crate::workspace::tooltip(path))
+                        .into_any_element()
+                } else {
+                    d.into_any_element()
+                }
+            })
+    }
     fn row(&mut self, row: Row, cx: &Context<Self>) -> AnyElement {
         let selected = if let Some(id) = row.child {
             self.child == Some(id)
@@ -143,18 +175,6 @@ impl Panel {
         } else {
             div().truncate().child(row.name).into_any_element()
         };
-        let clipped = !path.is_empty()
-            && cx
-                .text_system()
-                .line_wrapper(theme::ui_font_at(gpui::FontWeight::NORMAL), theme::fs_14())
-                .should_truncate_line(
-                    &path,
-                    self.width(Col::Location),
-                    "",
-                    gpui::TruncateFrom::End,
-                )
-                .is_some();
-        let index = row.index;
         let d = div()
             .id(SharedString::from(key.clone()))
             .debug_selector(move || key)
@@ -191,24 +211,7 @@ impl Panel {
                 ),
             )
             .child(self.cell(Col::Size).child(div().truncate().child(size)))
-            .child(
-                self.cell(Col::Location)
-                    .text_color(theme::text_muted())
-                    .h_full()
-                    .child(div().truncate().child(path.clone()))
-                    .when(row.path.is_some(), |d| {
-                        d.debug_selector(move || format!("vf-location-{index}"))
-                    })
-                    .map(|d| {
-                        if clipped {
-                            d.id(("vf-location", index))
-                                .tooltip(crate::workspace::tooltip(path))
-                                .into_any_element()
-                        } else {
-                            d.into_any_element()
-                        }
-                    }),
-            )
+            .child(self.location_cell(path, row.index, cx))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| {
@@ -277,6 +280,13 @@ impl Render for Panel {
             .on_key_down(cx.listener(Self::key))
             .child(self.toolbar(cx))
             .children(self.editor(cx))
+            .when(!self.store.read(cx).problem.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(theme::s_16())
+                        .child(self.store.read(cx).problem.clone()),
+                )
+            })
             .when(!self.message.is_empty(), |d| {
                 d.child(div().px(theme::s_16()).child(self.message.clone()))
             })

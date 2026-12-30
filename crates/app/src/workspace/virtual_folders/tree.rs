@@ -1,4 +1,7 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 use super::super::sidebar::sections::section_label;
@@ -27,9 +30,47 @@ fn chevron(open: bool) -> impl IntoElement {
 
 pub(super) fn drop_place(id: Id, ws: &WeakEntity<Workspace>, store: Entity<Store>) -> DropPlace {
     DropPlace::new(Target::VirtualFolder, Workspace::tab_target(ws))
-        .key(format!("vf:{id}"))
+        .key(format!("vf:{}:{id}", store.entity_id()))
         .on_add(move |added, _, cx| {
             if let Added::Tagged(paths) = added {
+                if let Some(doc) = &store.read(cx).document {
+                    let file = doc.path.clone();
+                    let check = file.clone();
+                    let probe = crate::ask::on_thread("vf-add", move || {
+                        let total = paths.len();
+                        let paths: Vec<_> = paths
+                            .into_iter()
+                            .filter(|p| document::allowed(&check, p))
+                            .collect();
+                        (total, paths)
+                    });
+                    let store = store.clone();
+                    cx.spawn(async move |cx| {
+                        if let Some((total, paths)) = probe.await {
+                            store.update(cx, |s, cx| {
+                                if s.document.as_ref().is_none_or(|d| d.path != file) {
+                                    return;
+                                }
+                                let refused = total != paths.len();
+                                if !paths.is_empty() {
+                                    s.edit(
+                                        |data| {
+                                            data.add(id, paths);
+                                            true
+                                        },
+                                        cx,
+                                    );
+                                }
+                                if refused {
+                                    s.problem = t!("vf.outside").into_owned();
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                    return;
+                }
                 store.update(cx, |store, cx| {
                     store.edit(
                         |data| {
@@ -165,6 +206,10 @@ impl Tree {
             })
     }
 
+    #[expect(
+        clippy::option_option,
+        reason = "outside the sidebar, its root, or one of its nodes"
+    )]
     pub(in crate::workspace) fn render(
         &self,
         here: Option<Option<Id>>,
@@ -236,7 +281,7 @@ impl Tree {
                             },
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.open(Some(id), Mode::Browse, w, cx)
+                            this.open(Some(id), Mode::Browse, w, cx);
                         }))
                         .on_mouse_down(
                             gpui::MouseButton::Right,

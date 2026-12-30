@@ -2401,9 +2401,19 @@ impl Explorer {
             if let (Ok(OpOutcome::Done), Some(fill), FileOp::NewFile { parent, name }) =
                 (&result, &follow.fill, &op)
                 && let made = made_item(undo.as_ref(), &parent.join(name))
-                && let Err(e) = env.shell.fill_new_file(&made, fill)
             {
-                log::warn!("new {name}: not filled: {e}");
+                let filled = env.shell.fill_new_file(&made, fill);
+                if let Err(e) = filled {
+                    log::warn!("new {name}: not filled: {e}");
+                    if crate::workspace::virtual_folders::is_file(&made) {
+                        let _ = tx.send(AppEvent::Notice(Err(e.to_string())));
+                    }
+                } else if crate::workspace::virtual_folders::is_file(&made)
+                    && let crate::shell::NewFill::Data(bytes) = fill
+                    && *bytes == crate::workspace::virtual_folders::initial_bytes()
+                {
+                    let _ = tx.send(AppEvent::RegisterVirtual(made));
+                }
             }
             // Windows asked whether to delete them for good: not "moved to the Recycle Bin".
             let for_good = &progress.deleted_for_good;

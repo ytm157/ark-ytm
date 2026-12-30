@@ -146,6 +146,15 @@ impl Explorer {
                 );
                 cx.notify();
             }
+            AppEvent::RegisterVirtual(path) => {
+                crate::workspace::virtual_folders::register(path, cx);
+            }
+            AppEvent::OpenVirtual(path) => cx.emit(super::ExplorerEvent::VirtualFolder {
+                source: Some(path),
+                id: None,
+                selected: None,
+                kind: NavKind::New,
+            }),
             AppEvent::OpenFolder(path) => self.navigate(path, NavKind::New, cx),
             AppEvent::EnterArchives { folders, how } => Self::enter_archives(folders, how, cx),
             AppEvent::ArchiveFacts {

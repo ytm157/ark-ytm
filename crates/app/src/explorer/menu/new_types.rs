@@ -90,6 +90,7 @@ pub(super) fn new_rows(list: &NewList) -> Vec<MenuEntry> {
             C::NewShortcut,
         ));
     }
+    rows.push(item(t!("vf.file").into_owned(), None, C::NewVirtualFolder));
     rows.push(MenuEntry::Separator);
     let mut text = false;
     for (ix, row) in list.types.iter().enumerate() {

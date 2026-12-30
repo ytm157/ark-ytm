@@ -1,4 +1,7 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 //! Edit only the displayed name. No filesystem rename command is dispatched.
@@ -72,7 +75,7 @@ impl Panel {
         let inline = Inline::begin(text, directory, w, cx, Self::finish_rename);
         if mode == Mode::Alias {
             inline.input.update(cx, |input, cx| {
-                input.set_placeholder(t!("vf.alias_hint").into_owned(), cx)
+                input.set_placeholder(t!("vf.alias_hint").into_owned(), cx);
             });
         }
         if mode == Mode::Alias || self.child.is_some() {

@@ -1,8 +1,12 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 //! Only links are persisted. No operation in this model changes a filesystem entry.
 
+use super::portable;
 use crate::json_store::{self, JsonFile, JsonStore, Parsed};
 use crate::workspace::Renames;
 use gpui::{App, AppContext, Context, Entity, Global};
@@ -18,6 +22,8 @@ pub(super) struct Link {
     pub path: PathBuf,
     #[serde(default)]
     pub alias: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
 }
 
 impl Link {
@@ -43,7 +49,9 @@ pub(super) struct Folder {
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Catalog {
-    next: Id,
+    pub(super) next: Id,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registered: Vec<PathBuf>,
     #[serde(default)]
     pub widths: BTreeMap<String, u16>,
     pub folders: BTreeMap<Id, Folder>,
@@ -111,7 +119,7 @@ impl Catalog {
         let Some(folder) = self.folders.get_mut(&id) else {
             return false;
         };
-        folder.name = name.to_owned();
+        name.clone_into(&mut folder.name);
         folder.parent = parent;
         true
     }
@@ -149,6 +157,7 @@ impl Catalog {
                 folder.links.push(Link {
                     path,
                     alias: String::new(),
+                    detached: false,
                 });
             }
         }
@@ -185,6 +194,7 @@ impl Catalog {
                     return false;
                 }
                 folder.links[index].path = path;
+                folder.links[index].detached = false;
             }
         }
         true
@@ -195,27 +205,27 @@ impl Catalog {
         let mut changed = false;
         for folder in self.folders.values_mut() {
             let mut destinations = HashSet::new();
-            let mut moved = HashSet::new();
+            let mut updated = HashSet::new();
             for (index, link) in folder.links.iter_mut().enumerate() {
                 if let Some(new) = moves.rebased(&link.path)
                     && new.is_absolute()
                     && new != link.path
                 {
                     destinations.insert(arke_core::path::key(&new));
-                    moved.insert(index);
+                    updated.insert(index);
                     link.path = new;
                 }
             }
-            if !moved.is_empty() {
+            if !updated.is_empty() {
                 // An overwrite can leave a stale link at the destination. Keep
-                // the moved item's alias, just once, in the original row order.
+                // the updated item's alias, just once, in the original row order.
                 changed = true;
                 let mut kept = HashSet::new();
                 let mut index = 0;
                 folder.links.retain(|link| {
                     let key = arke_core::path::key(&link.path);
                     let keep = !destinations.contains(&key)
-                        || (moved.contains(&index) && kept.insert(key));
+                        || (updated.contains(&index) && kept.insert(key));
                     index += 1;
                     keep
                 });
@@ -261,6 +271,10 @@ pub(super) struct Store {
     pub data: Catalog,
     file: JsonFile<Catalog>,
     pending: Vec<Renames>,
+    pub(super) document: Option<portable::Document>,
+    pub(super) opened: Vec<gpui::WeakEntity<Self>>,
+    pub(super) registrations: Vec<PathBuf>,
+    pub(super) problem: String,
 }
 
 impl gpui::EventEmitter<Renames> for Store {}
@@ -272,7 +286,11 @@ pub(crate) fn follow_moves(pairs: &[(PathBuf, PathBuf)], cx: &mut App) {
         return;
     };
     let store = shared.0.clone();
-    if pairs.is_empty() || (store.read(cx).ready() && store.read(cx).data.folders.is_empty()) {
+    if pairs.is_empty()
+        || (store.read(cx).ready()
+            && store.read(cx).data.folders.is_empty()
+            && store.read(cx).data.registered.is_empty())
+    {
         return;
     }
     let moves = Renames::new(
@@ -281,17 +299,15 @@ pub(crate) fn follow_moves(pairs: &[(PathBuf, PathBuf)], cx: &mut App) {
             .map(|(from, to)| (from.as_path(), to.as_path())),
     );
     store.update(cx, |store, cx| {
-        if !store.ready() {
+        if store.ready() {
+            store.apply_moves(moves, cx);
+        } else {
             store.pending.push(moves);
-        } else if store.data.follow(&moves) {
-            cx.emit(moves);
-            json_store::changed(store, cx);
-            cx.notify();
         }
     });
 }
 
-struct Shared(Entity<Store>);
+pub(super) struct Shared(Entity<Store>, pub(super) portable::Queue);
 impl Global for Shared {}
 
 impl JsonStore for Store {
@@ -323,10 +339,13 @@ impl JsonStore for Store {
     }
     fn was_read(&mut self, read: Catalog, cx: &mut Context<Self>) {
         self.data = read;
-        for moves in self.pending.drain(..) {
-            if self.data.follow(&moves) {
+        for path in std::mem::take(&mut self.registrations) {
+            if portable::record(&mut self.data, path) {
                 self.file.note_change();
             }
+        }
+        for moves in std::mem::take(&mut self.pending) {
+            self.apply_moves(moves, cx);
         }
         json_store::loaded(self, cx);
     }
@@ -338,12 +357,20 @@ impl Store {
             return shared.0.clone();
         }
         let store = cx.new(|_| Self::default());
-        cx.set_global(Shared(store.clone()));
+        cx.set_global(Shared(store.clone(), portable::Queue::default()));
         store
     }
 
+    fn apply_moves(&mut self, moves: Renames, cx: &mut Context<Self>) {
+        let changed = self.data.follow(&moves);
+        if self.follow_registered(&moves, cx) || changed {
+            cx.emit(moves);
+            json_store::changed(self, cx);
+            cx.notify();
+        }
+    }
     pub(super) const fn ready(&self) -> bool {
-        self.file.is_loaded()
+        self.document.is_some() || self.file.is_loaded()
     }
 
     pub(super) fn edit(
@@ -354,7 +381,11 @@ impl Store {
         if !self.ready() || !change(&mut self.data) {
             return false;
         }
-        json_store::changed(self, cx);
+        if let Some(doc) = &self.document {
+            doc.save(self.data.clone(), cx);
+        } else {
+            json_store::changed(self, cx);
+        }
         cx.notify();
         true
     }
@@ -362,6 +393,7 @@ impl Store {
 
 pub(crate) fn init(cx: &mut App) {
     let store = Store::global(cx);
+    portable::flush_on_exit(&store, cx);
     json_store::open(
         &store,
         crate::paths::roaming_file("virtual-folders.json"),

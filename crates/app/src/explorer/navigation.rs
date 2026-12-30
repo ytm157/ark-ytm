@@ -785,13 +785,17 @@ impl Explorer {
         };
         match target {
             Location::VirtualFolder {
-                id, ref selected, ..
+                id,
+                ref source,
+                ref selected,
+                ..
             } => {
                 let from = self.here();
                 self.history.commit(kind, from, &target);
                 self.page = None;
                 self.virtual_folder = None;
                 cx.emit(ExplorerEvent::VirtualFolder {
+                    source: source.clone(),
                     id,
                     selected: selected.clone(),
                     kind,

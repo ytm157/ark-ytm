@@ -488,6 +488,8 @@ pub(crate) enum AppEvent {
     },
     /// Open this folder in Arke (e.g. a shortcut to a folder).
     OpenFolder(PathBuf),
+    OpenVirtual(PathBuf),
+    RegisterVirtual(PathBuf),
     /// Archives opened in a new tab or the other pane that Arke goes into, as folders
     /// (`explorer/enter.rs`).
     EnterArchives {
@@ -790,6 +792,7 @@ pub(crate) enum ExplorerEvent {
     },
     /// Record a virtual navigation, or restore its pane after stepping through history.
     VirtualFolder {
+        source: Option<PathBuf>,
         id: Option<u64>,
         selected: Option<PathBuf>,
         kind: NavKind,

@@ -1,4 +1,7 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 use super::*;
@@ -59,7 +62,9 @@ impl Panel {
             .bg(theme::wash())
             .rounded(theme::r_8())
             .px(theme::s_4())
-            .child(self.crumb(None, t!("vf.title").into_owned(), cx));
+            .when(self.root(cx).is_none(), |d| {
+                d.child(self.crumb(None, t!("vf.title").into_owned(), cx))
+            });
         for (id, name) in chain.into_iter().take(4).rev() {
             if Some(id) == self.active
                 && self.child.is_none()
@@ -116,7 +121,7 @@ impl Panel {
         if self.selected.is_some() {
             row = row
                 .child(Self::tool(Icon::Rename, t!("vf.alias"), cx, |s, w, c| {
-                    s.start(Mode::Alias, w, c)
+                    s.start(Mode::Alias, w, c);
                 }))
                 .child(Self::tool(
                     Icon::CopyPath,
@@ -131,16 +136,16 @@ impl Panel {
                     Self::reveal,
                 ))
                 .child(Self::tool(Icon::Link, t!("vf.relocate"), cx, |s, w, c| {
-                    s.start(Mode::Relink, w, c)
+                    s.start(Mode::Relink, w, c);
                 }))
                 .child(Self::tool(Icon::Trash, t!("vf.remove"), cx, |s, _, c| {
-                    s.remove(c)
+                    s.remove(c);
                 }));
         } else {
             row = row.child(Self::tool(Icon::FolderPlus, t!("vf.sub"), cx, |s, w, c| {
-                s.start(Mode::New, w, c)
+                s.start(Mode::New, w, c);
             }));
-            if self.active.is_some() || self.child.is_some() {
+            if self.editable(cx) {
                 row = row
                     .child(Self::tool(
                         Icon::Rename,
@@ -155,7 +160,7 @@ impl Panel {
                         |s, w, c| s.start(Mode::Move, w, c),
                     ))
                     .child(Self::tool(Icon::Trash, t!("vf.del"), cx, |s, w, c| {
-                        s.start(Mode::Delete, w, c)
+                        s.start(Mode::Delete, w, c);
                     }));
             }
         }
@@ -175,7 +180,9 @@ impl Panel {
                     .on_click(cx.listener(|s, _, w, c| s.move_to(None, w, c))),
             );
         for (id, level) in data.tree(&HashSet::new()) {
-            if target.is_some_and(|active| data.allowed_parent(active, Some(id))) {
+            if Some(id) != self.root(cx)
+                && target.is_some_and(|active| data.allowed_parent(active, Some(id)))
+            {
                 rows = rows.child(
                     div()
                         .id(("vf-target", id))

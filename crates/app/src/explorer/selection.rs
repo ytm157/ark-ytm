@@ -806,6 +806,10 @@ impl Explorer {
             self.open_packed(vec![path], cx);
             return;
         }
+        if crate::workspace::virtual_folders::is_file(&path) {
+            let _ = self.events_tx.send(AppEvent::OpenVirtual(path));
+            return;
+        }
         // Opened files rank first among same-name results in "This PC" search.
         crate::search_history::SearchHistory::record(&path, false, cx);
         let shell = Arc::clone(&self.services.shell);

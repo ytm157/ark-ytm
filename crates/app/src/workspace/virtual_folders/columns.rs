@@ -1,8 +1,14 @@
+// Copyright (C) 2026 Koimsurai
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 // Arke-ytm fork, added 2026-12-30.
 
 //! Use the Details view's dividers and fitting, with separate widths for the catalog.
-use super::*;
+use super::{
+    App, Context, Div, FluentBuilder, InteractiveElement, IntoElement, Panel, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, theme,
+};
 use crate::explorer::{ColumnList, Divider, Measure, Resizing, SortedBy, col_gap, label_cell};
 use crate::prefs::Col;
 use gpui::{Pixels, px};

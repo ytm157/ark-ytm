@@ -44,6 +44,8 @@ pub enum Location {
     Folder(PathBuf),
     /// A catalog entry, never a path on disk. Selection belongs to this visit.
     VirtualFolder {
+        /// Portable catalog file, or None for the sidebar.
+        source: Option<PathBuf>,
         /// None identifies the catalog root.
         id: Option<u64>,
         /// Label to display in history menus.
@@ -150,7 +152,16 @@ impl History {
     /// it. For a folder that was renamed, so Back and Forward still lead to it.
     pub fn rebase(&mut self, mut moved: impl FnMut(&Path) -> Option<PathBuf>) {
         for location in self.back.iter_mut().chain(self.forward.iter_mut()) {
-            if let Location::Folder(path) = location
+            if let Location::VirtualFolder {
+                source, selected, ..
+            } = location
+            {
+                for path in [source, selected].into_iter().flatten() {
+                    if let Some(new) = moved(path) {
+                        *path = new;
+                    }
+                }
+            } else if let Location::Folder(path) = location
                 && let Some(new) = moved(path)
             {
                 *path = new;
@@ -237,6 +248,24 @@ mod tests {
         h.commit(NavKind::New, Some(a.clone()), &HOME);
         h.forget(NavPage::Home, a.as_folder());
         assert!(!h.can_go_back());
+    }
+
+    #[test]
+    fn portable_folder_history_follows_the_source_and_selection() {
+        let location = |dir: &str| Location::VirtualFolder {
+            source: Some(Path::new(dir).join("picks.arkfolder")),
+            id: Some(1),
+            title: "picks".into(),
+            selected: Some(Path::new(dir).join("photo.jpg")),
+        };
+        let mut h = History::default();
+        h.commit(NavKind::New, Some(location("before")), &HOME);
+        h.rebase(|path| {
+            path.strip_prefix("before")
+                .ok()
+                .map(|p| Path::new("after").join(p))
+        });
+        assert_eq!(h.back_target(), Some(&location("after")));
     }
 
     #[test]

@@ -244,8 +244,27 @@ impl Workspace {
                     cx,
                 );
             }
-            ExplorerEvent::VirtualFolder { id, selected, kind } => {
-                if *kind == arke_core::NavKind::New {
+            ExplorerEvent::VirtualFolder {
+                source: file,
+                id,
+                selected,
+                kind,
+            } => {
+                if let Some(file) = file {
+                    self.hide_pages_of(source, window, cx);
+                    super::virtual_folders::Location::open_file(
+                        source,
+                        file.clone(),
+                        *id,
+                        selected.clone(),
+                        *kind == arke_core::NavKind::New,
+                        window,
+                        cx,
+                    );
+                    if *kind != arke_core::NavKind::New {
+                        self.history_landed(source.entity_id(), *kind, cx);
+                    }
+                } else if *kind == arke_core::NavKind::New {
                     self.note_navigation(source.entity_id(), cx);
                 } else {
                     self.hide_pages_of(source, window, cx);
