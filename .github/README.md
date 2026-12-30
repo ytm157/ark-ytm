@@ -23,8 +23,9 @@ scoop update ark-ytm
 ## 版本与构建
 
 - 例如 `0.15.2.1` 基于上游稳定版 `v0.15.2`，最后一段是该版本下本项目的发布序号，从 1 开始。发布失败时序号可能跳过。
-- [发布流程](https://github.com/ytm157/ark-ytm/actions/workflows/ark-ytm.yml) 在推送到 `main`、手动触发或每 6 小时执行检查。没有新源码时跳过构建。只合并最新稳定版，保留本仓库的工作流，合并冲突时停止。维护者可在本地解决冲突后推送。
-- 在只读任务中运行虚拟文件夹测试、生成独立图标并编译。两项均通过后发布带 SHA-256 的 ZIP，并用同一归档的哈希更新 `bucket/ark-ytm.json`。首次发布成功后才会生成安装清单。
+- 日常推送和 PR 不触发测试、构建或发布。手动发版时，在最新的 `main` 提交上打 `ark-v` 开头的四段版本标签，前三段须与 `Cargo.toml` 一致，版本须高于 Scoop 已发布版本。例如 `git tag ark-v0.15.2.2`，然后 `git push origin ark-v0.15.2.2`。发布完成前请勿推进 `main`。
+- [发布流程](https://github.com/ytm157/ark-ytm/actions/workflows/ark-ytm.yml) 每 6 小时检查上游，也可在 `main` 手动检查。只有上游稳定版升版才自动合并、测试、构建和发布。合并保留本仓库的工作流，出现源码冲突时停止，解决后可再次检查。
+- 在只读任务中运行虚拟文件夹测试、生成独立图标并编译。两项均通过后发布带 SHA-256 的 ZIP，并用同一归档的哈希更新 `bucket/ark-ytm.json`。
 - 如需本地复现，请在一次性克隆中执行 [工作流](workflows/ark-ytm.yml) 的 Windows 构建步骤。`tools/ark_ytm/brand.py` 会改写构建副本中的品牌资源与应用标识，避免对上游源码做大量永久改动。普通 `cargo build` 保留上游开发版标识。
 
 ## 来源与许可
