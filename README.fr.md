@@ -1,6 +1,16 @@
-<p align="center"><img src="crates/app/assets/brand/arke.svg" width="96" alt="Logo d'Arke"></p>
+<p align="center"><img src="tools/ark_ytm/icon.svg" width="96" alt="ark-ytm"></p>
 
-<h1 align="center">Arke</h1>
+<h1 align="center">ark-ytm</h1>
+
+[ark-ytm · Windows x64](.github/README.md) · [Releases](https://github.com/ytm157/ark-ytm/releases/latest) · [Virtual folders](docs/virtual-folders.zh-CN.md)
+
+```powershell
+python tools/ark_ytm/build.py
+.\target\debug\ark-ytm.exe
+```
+
+<details>
+<summary>Documentation originale d’Arke</summary>
 
 <p align="center"><b>Un explorateur de fichiers pour Windows qui ne se fige jamais.</b><br>
 Rendu par GPU, écrit en Rust, un seul petit exe.</p>
@@ -351,3 +361,5 @@ copyright, indiquez qu'elle est modifiée et donnez-lui un nom et un logo qui lu
 [NOTICE](NOTICE) et [TRADEMARK.md](TRADEMARK.md).
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
+
+</details>

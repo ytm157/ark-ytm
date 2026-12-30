@@ -1,6 +1,16 @@
-<p align="center"><img src="crates/app/assets/brand/arke.svg" width="96" alt="Arke 로고"></p>
+<p align="center"><img src="tools/ark_ytm/icon.svg" width="96" alt="ark-ytm"></p>
 
-<h1 align="center">Arke</h1>
+<h1 align="center">ark-ytm</h1>
+
+[ark-ytm · Windows x64](.github/README.md) · [Releases](https://github.com/ytm157/ark-ytm/releases/latest) · [Virtual folders](docs/virtual-folders.zh-CN.md)
+
+```powershell
+python tools/ark_ytm/build.py
+.\target\debug\ark-ytm.exe
+```
+
+<details>
+<summary>원본 Arke 문서</summary>
 
 <p align="center"><b>멈추지 않는 Windows용 파일 탐색기.</b><br>
 GPU 렌더링, Rust로 작성, 작은 exe 하나.</p>
@@ -328,3 +338,5 @@ Arke를 포크해서 수정할 수 있습니다. 수정한 버전을 공개할 �
 밝히고, 고유한 이름과 로고를 사용하세요. [NOTICE](NOTICE)와 [TRADEMARK.md](TRADEMARK.md)를 참고하세요.
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
+
+</details>
