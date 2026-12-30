@@ -16,5 +16,20 @@
             "ark-ytm"
         ]
     ],
-    "persist": "data"
+    "persist": "data",
+    "pre_install": [
+        "$profilePath = \"$env:APPDATA\\ark-ytm\\settings.json\"",
+        "if (!$global -and (Test-Path -LiteralPath $profilePath -PathType Leaf) -and !(Test-Path -LiteralPath \"$persist_dir\\data\")) {",
+        "    Rename-Item -LiteralPath \"$dir\\portable\" -NewName \"portable.disabled\"",
+        "    $manifest.persist = $null",
+        "}"
+    ],
+    "pre_uninstall": [
+        "if ($cmd -eq \"uninstall\" -and !(Test-Path -LiteralPath \"$dir\\portable\") -and !(Test-Path -LiteralPath \"$dir\\data\")) {",
+        "    foreach ($arg in \"--quit\", \"--restore-explorer\") {",
+        "        $proc = Start-Process -FilePath \"$dir\\ark-ytm.exe\" -ArgumentList $arg -WindowStyle Hidden -Wait -PassThru",
+        "        if ($proc.ExitCode -ne 0) { throw \"ark-ytm $arg failed\" }",
+        "    }",
+        "}"
+    ]
 }

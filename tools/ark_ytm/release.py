@@ -118,6 +118,22 @@ def manifest(version, archive):
         "bin": "ark-ytm.exe",
         "shortcuts": [["ark-ytm.exe", "ark-ytm"]],
         "persist": "data",
+        "pre_install": [
+            r'$profilePath = "$env:APPDATA\ark-ytm\settings.json"',
+            r'if (!$global -and (Test-Path -LiteralPath $profilePath -PathType Leaf) -and !(Test-Path -LiteralPath "$persist_dir\data")) {',
+            # Both the marker and a persisted data directory would disable Windows shell integration.
+            r'    Rename-Item -LiteralPath "$dir\portable" -NewName "portable.disabled"',
+            r'    $manifest.persist = $null',
+            r'}',
+        ],
+        "pre_uninstall": [
+            r'if ($cmd -eq "uninstall" -and !(Test-Path -LiteralPath "$dir\portable") -and !(Test-Path -LiteralPath "$dir\data")) {',
+            r'    foreach ($arg in "--quit", "--restore-explorer") {',
+            r'        $proc = Start-Process -FilePath "$dir\ark-ytm.exe" -ArgumentList $arg -WindowStyle Hidden -Wait -PassThru',
+            r'        if ($proc.ExitCode -ne 0) { throw "ark-ytm $arg failed" }',
+            r'    }',
+            r'}',
+        ],
     }
     MANIFEST.parent.mkdir(exist_ok=True)
     MANIFEST.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
