@@ -1,12 +1,12 @@
 {
-    "version": "0.15.2.2",
+    "version": "0.15.2.4",
     "description": "Windows file manager with virtual folders. Independent fork based on Arke.",
     "homepage": "https://github.com/ytm157/ark-ytm",
     "license": "AGPL-3.0-only",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/ytm157/ark-ytm/releases/download/ark-v0.15.2.2/ark-ytm-0.15.2.2-x64.zip",
-            "hash": "24e4198b2ae2b4609d06231eabe4bde8bbd29b28f5f773c8c27fd67c2b2889b5"
+            "url": "https://github.com/ytm157/ark-ytm/releases/download/ark-v0.15.2.4/ark-ytm-0.15.2.4-x64.zip",
+            "hash": "f46cae76977d36dd9d436f7f3d4fd94ec60af09f2873a6058a4ebc9eda0be534"
         }
     },
     "bin": "ark-ytm.exe",
