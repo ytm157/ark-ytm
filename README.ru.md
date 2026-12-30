@@ -1,6 +1,16 @@
-<p align="center"><img src="crates/app/assets/brand/arke.svg" width="96" alt="Логотип Arke"></p>
+<p align="center"><img src="tools/ark_ytm/icon.svg" width="96" alt="ark-ytm"></p>
 
-<h1 align="center">Arke</h1>
+<h1 align="center">ark-ytm</h1>
+
+[ark-ytm · Windows x64](.github/README.md) · [Releases](https://github.com/ytm157/ark-ytm/releases/latest) · [Virtual folders](docs/virtual-folders.zh-CN.md)
+
+```powershell
+python tools/ark_ytm/build.py
+.\target\debug\ark-ytm.exe
+```
+
+<details>
+<summary>Документация исходного проекта Arke</summary>
 
 <p align="center"><b>Проводник для Windows, который никогда не зависает.</b><br>
 Отрисовка на GPU, написан на Rust, один небольшой exe.</p>
@@ -342,3 +352,5 @@ Arke стал приложением недели в [Windows Weekly 1013](https
 см. [NOTICE](NOTICE) и [TRADEMARK.md](TRADEMARK.md).
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
+
+</details>

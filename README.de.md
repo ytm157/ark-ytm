@@ -1,6 +1,16 @@
-<p align="center"><img src="crates/app/assets/brand/arke.svg" width="96" alt="Arke-Logo"></p>
+<p align="center"><img src="tools/ark_ytm/icon.svg" width="96" alt="ark-ytm"></p>
 
-<h1 align="center">Arke</h1>
+<h1 align="center">ark-ytm</h1>
+
+[ark-ytm · Windows x64](.github/README.md) · [Releases](https://github.com/ytm157/ark-ytm/releases/latest) · [Virtual folders](docs/virtual-folders.zh-CN.md)
+
+```powershell
+python tools/ark_ytm/build.py
+.\target\debug\ark-ytm.exe
+```
+
+<details>
+<summary>Dokumentation des ursprünglichen Arke</summary>
 
 <p align="center"><b>Ein Dateimanager für Windows, der nie hängt.</b><br>
 GPU-gerendert, in Rust geschrieben, eine kleine exe.</p>
@@ -348,3 +358,5 @@ Copyright-Hinweis bei, kennzeichnen Sie sie als geändert und geben Sie ihr eine
 eigenes Logo: siehe [NOTICE](NOTICE) und [TRADEMARK.md](TRADEMARK.md).
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
+
+</details>

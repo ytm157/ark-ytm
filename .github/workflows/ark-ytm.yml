@@ -79,24 +79,29 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ark-ytm-${{ matrix.job }}
-      - name: Test virtual folders
+      - name: Apply Windows identity and render icons
+        shell: bash
+        env:
+          ARK_YTM_BUILD_COPY: "1"
+        run: |
+          python tools/ark_ytm/brand.py
+          cargo run --locked -p genicon
+      - name: Test fork identity, Windows integration and virtual folders
         if: matrix.job == 'test'
-        run: cargo test --locked -p arke-app --lib -- virtual_folders --test-threads=1
+        run: python tools/ark_ytm/check.py --test
       - name: Build Windows x64
         if: matrix.job == 'build'
         shell: bash
         env:
-          ARK_YTM_BUILD_COPY: "1"
           ARKE_VERSION: ${{ needs.plan.outputs.version }}
           ARKE_CHANNEL: stable
           ARKE_COMMIT: ${{ needs.plan.outputs.sha }}
           ARKE_RELEASES_REPO: ""
         run: |
-          python tools/ark_ytm/brand.py
-          cargo run --locked -p genicon
           cargo build --locked --release --bin arke
           mkdir dist
           cp target/release/arke.exe dist/ark-ytm.exe
+          python tools/ark_ytm/check.py dist/ark-ytm.exe
           cp NOTICE LICENSE THIRD_PARTY_LICENSES.md THIRD_PARTY_NOTICES.md dist/
           printf 'ark-ytm %s, modified %s, based on Arke.\nSource: https://github.com/ytm157/ark-ytm/tree/%s\n' \
             "$VERSION" "$(date -u +%F)" "$SOURCE" > dist/ABOUT.txt

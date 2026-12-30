@@ -1,6 +1,16 @@
-<p align="center"><img src="crates/app/assets/brand/arke.svg" width="96" alt="Arke ロゴ"></p>
+<p align="center"><img src="tools/ark_ytm/icon.svg" width="96" alt="ark-ytm"></p>
 
-<h1 align="center">Arke</h1>
+<h1 align="center">ark-ytm</h1>
+
+[ark-ytm · Windows x64](.github/README.md) · [Releases](https://github.com/ytm157/ark-ytm/releases/latest) · [Virtual folders](docs/virtual-folders.zh-CN.md)
+
+```powershell
+python tools/ark_ytm/build.py
+.\target\debug\ark-ytm.exe
+```
+
+<details>
+<summary>オリジナルの Arke ドキュメント</summary>
 
 <p align="center"><b>フリーズしない Windows 用ファイル マネージャー。</b><br>
 GPU レンダリング、Rust 製、小さな exe 1 つ。</p>
@@ -262,3 +272,5 @@ Arke（アルケー）は、ギリシャ神話の虹の女神で神々の使者�
 Arke はフォークして変更できます。変更版を公開する場合は、著作権表示を残し、変更版であることを明記し、独自の名前とロゴを付けてください。詳しくは [NOTICE](NOTICE) と [TRADEMARK.md](TRADEMARK.md) をご覧ください。
 
 Copyright © 2026 Koimsurai ([NOTICE](NOTICE))
+
+</details>

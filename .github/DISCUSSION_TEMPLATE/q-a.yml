@@ -2,8 +2,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        This is for how to use Arke. For bugs and feature requests, please [open an issue](https://github.com/Koimsurai/Arke/issues/new/choose) instead, or they will be missed here.
-        这里用来问怎么使用 Arke。问题回报和功能建议请[开 issue](https://github.com/Koimsurai/Arke/issues/new/choose)，写在这里会被漏掉。
+        This is for how to use ark-ytm. For bugs and feature requests, please [open an issue](https://github.com/ytm157/ark-ytm/issues/new/choose) instead, or they will be missed here.
+        这里用来问怎么使用 ark-ytm。问题回报和功能建议请[开 issue](https://github.com/ytm157/ark-ytm/issues/new/choose)，写在这里会被漏掉。
   - type: textarea
     id: question
     attributes:
@@ -16,11 +16,11 @@ body:
   - type: input
     id: version
     attributes:
-      label: Arke version / Arke 版本
+      label: ark-ytm version / ark-ytm 版本
       description: |
         Settings › About and updates shows it.
         在 设置 › 关于与更新 里可以看到。
-      placeholder: "0.14.1"
+      placeholder: "0.15.2.1"
     validations:
       required: true
   - type: dropdown
