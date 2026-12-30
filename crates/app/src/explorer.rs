@@ -788,6 +788,12 @@ pub(crate) enum ExplorerEvent {
         stepped: bool,
         kind: NavKind,
     },
+    /// Record a virtual navigation, or restore its pane after stepping through history.
+    VirtualFolder {
+        id: Option<u64>,
+        selected: Option<PathBuf>,
+        kind: NavKind,
+    },
     /// Back, forward or a history jump went to a page: the workspace shows it over the tab.
     /// `kind` is how it got there (a history menu jump moves the timeline only once it lands).
     PageShown {
@@ -955,6 +961,7 @@ pub(crate) enum Printers {
 }
 
 struct PendingNav {
+    from_virtual: Option<arke_core::Location>,
     generation: Gen,
     path: PathBuf,
     kind: NavKind,
@@ -1088,6 +1095,7 @@ pub(crate) struct Explorer {
     dir_service: DirService,
     /// The search below this folder or across the PC (`search.rs` keeps it).
     pub(crate) search: search::Search,
+    pub(crate) virtual_folder: Option<crate::workspace::virtual_folders::Location>,
     pub(crate) model: Option<DirModel>,
     pending: Option<PendingNav>,
     /// For the folder opened last, until it is listed ([`Self::hand_over_printers`]).
@@ -1594,6 +1602,7 @@ impl Explorer {
             events_tx,
             dir_service,
             search: search::Search::new(search),
+            virtual_folder: None,
             model: None,
             pending: None,
             printers: Printers::Stay,

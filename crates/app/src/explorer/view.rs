@@ -312,6 +312,35 @@ impl Render for Explorer {
         let (window_id, view) = (window.window_handle().window_id(), cx.entity_id());
         self.media
             .update(cx, |m, cx| m.drawing(window_id, view, cx));
+        if let Some(location) = &self.virtual_folder {
+            // Keep the normal pane boundaries and focus, without physical file actions.
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .ui_font()
+                .on_any_mouse_down(
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| this.activate_on_press(cx)),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .mr(self.paper_margin_right())
+                        .mb(theme::paper_gap())
+                        .rounded(theme::r_paper())
+                        .bg(theme::paper())
+                        .shadow(theme::elev_2())
+                        .children(super::backdrop::layer(window, cx))
+                        .children((self.pane.split && self.pane.active).then(active_tint))
+                        .child(location.panel.clone())
+                        .children((self.pane.split && self.pane.active).then(active_outline)),
+                )
+                .into_any_element();
+        }
         self.before_render(window, cx);
         let searching = self.search_box_state(window, cx) == layout::SearchBox::Typing;
         div()
@@ -394,6 +423,7 @@ impl Render for Explorer {
             )
             .children(self.render_floating(window, cx))
             .children(self.render_right_drag_listener(cx))
+            .into_any_element()
     }
 }
 

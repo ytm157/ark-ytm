@@ -54,7 +54,7 @@ mod groups;
 mod layout;
 mod menu;
 mod pin_drag;
-mod sections;
+pub(super) mod sections;
 mod submenu;
 mod tabs;
 mod tiles;
@@ -530,6 +530,7 @@ pub(crate) struct Sidebar {
     pub(super) shelf_open: bool,
     /// The card that shows them: which are selected, and how far it is scrolled.
     pub(super) shelf: super::shelf_view::ShelfPanel,
+    virtual_folders: Entity<super::virtual_folders::Tree>,
     /// Ctrl+B or the button just expanded the sidebar: it slides out from the column of icons
     /// (see `Sidebar::render_full_sidebar`).
     pub(super) expand_cue: crate::motion::Cue,
@@ -645,8 +646,12 @@ pub(crate) struct Sidebar {
 impl Sidebar {
     pub(super) fn new(workspace: gpui::WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        let virtual_folders = super::virtual_folders::Tree::new(workspace.clone(), cx);
+        cx.observe(&virtual_folders, |_, _, cx| cx.notify())
+            .detach();
         Self {
             workspace,
+            virtual_folders,
             props: SidebarProps::default(),
             view_watch: None,
             _stores_watch: crate::redraw::follow(
@@ -975,6 +980,7 @@ pub(super) fn display_name(path: &Path) -> String {
 pub(super) fn location_name(loc: &arke_core::Location) -> String {
     match loc {
         arke_core::Location::Folder(path) => display_name(path),
+        arke_core::Location::VirtualFolder { title, .. } => title.clone(),
         arke_core::Location::Page(arke_core::NavPage::Home) => t!("home.title").into_owned(),
         arke_core::Location::Page(arke_core::NavPage::RecycleBin) => {
             t!("recycle.title").into_owned()
@@ -1316,6 +1322,10 @@ impl Sidebar {
                     .then(|| self.render_home_button(false, cx))
                     .flatten(),
             )
+            .child(self.virtual_folders.update(cx, |tree, cx| {
+                let here=self.props.view.as_ref().filter(|_|!self.props.page_shown()).and_then(|v|v.read(cx).virtual_folder.as_ref().map(|loc|loc.id));
+                tree.render(here,cx)
+            }))
             .child(self.render_places_and_tabs(cx));
         self.expand_cue.slide(
             body,

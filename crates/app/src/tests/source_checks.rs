@@ -998,6 +998,12 @@ const DROPS: &[(&str, usize, usize, &str)] = &[
         "a tab showing a folder, or a page; tabs reordered",
     ),
     ("workspace/title_bar.rs", 1, 0, "a tab after the last one"),
+    (
+        "workspace/virtual_folders/tree.rs",
+        0,
+        1,
+        "a virtual folder: add references to existing paths",
+    ),
 ];
 
 /// [`every_file_drop_asks_the_drop_policy`] knows a file drop by the type its handler names, which
@@ -2069,6 +2075,10 @@ const NOT_DRAWN: &[(&str, &str)] = &[
     (
         "workspace/shelf_hint.rs DragRest",
         "a drag; the window is refreshed as the hint comes, and as the drag ends",
+    ),
+    (
+        "workspace/virtual_folders/catalog.rs Shared",
+        "holds the virtual folder store entity, which every sidebar panel observes",
     ),
     (
         "workspace/welcome.rs WelcomeDecided",

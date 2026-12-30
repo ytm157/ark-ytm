@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Arke-ytm fork, added 2026-12-30.
+
+//! The tree is mounted in the sidebar. The reference list has its own focus
+//! scope so file-list actions (especially Delete) never target the original.
+mod catalog;
+mod columns;
+mod history;
+mod inline;
+mod listing;
+mod menu;
+mod toolbar;
+mod tree;
+
+use super::TooltipBelowExt as _;
+use super::Workspace;
+use crate::assets::Icon;
+use crate::components::{Button, ButtonVariant, IconButton, IconButtonSize};
+use crate::explorer::{Added, DropPlace, TakesDrops as _, drop_policy::Target};
+use crate::prefs::Col;
+use crate::text_input::{InputEvent, TextInput};
+use crate::theme;
+use catalog::{Catalog, Edit, Id, Store};
+pub(crate) use catalog::{follow_moves, init};
+use gpui::{
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
+    WeakEntity, Window, div, prelude::*,
+};
+use gpui::{Div, SharedString, svg};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+pub(super) use tree::Tree;
+
+fn virtual_icon() -> impl IntoElement + use<> {
+    div()
+        .flex_none()
+        .size(theme::icon())
+        .rounded(theme::r_4())
+        .bg(theme::signal())
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path(Icon::Subfolders.path())
+                .size(theme::icon_sm())
+                .text_color(theme::on_signal()),
+        )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Browse,
+    New,
+    Rename,
+    Alias,
+    Relink,
+    Move,
+    Delete,
+}
+
+/// Lives in the same Explorer as the last physical location. Switching panes
+/// preserves selection; a normal navigation simply releases this view.
+pub(crate) struct Location {
+    pub(crate) panel: Entity<Panel>,
+    pub(crate) title: SharedString,
+    pub(super) id: Option<Id>,
+    selected: Option<PathBuf>,
+    _watch: gpui::Subscription,
+}
+
+pub(crate) struct Panel {
+    workspace: WeakEntity<Workspace>,
+    store: Entity<Store>,
+    shell: Arc<dyn crate::shell::Shell>,
+    focus: FocusHandle,
+    inline: Option<inline::Inline>,
+    input: Entity<TextInput>,
+    input_watch: Option<gpui::Subscription>,
+    active: Option<Id>,
+    selected: Option<PathBuf>,
+    child: Option<Id>,
+    mode: Option<Mode>,
+    details: HashMap<PathBuf, Option<arke_core::Entry>>,
+    forward: bool,
+    resizing: crate::explorer::Resizing,
+    menu: Option<gpui::Point<gpui::Pixels>>,
+    sort: Col,
+    widths: HashMap<Col, gpui::Pixels>,
+    measures: HashMap<Col, Vec<String>>,
+    descending: bool,
+    message: String,
+    request: u64,
+    scan: u64,
+    row_height: gpui::Pixels,
+    horizontal: gpui::ScrollHandle,
+    scroll: gpui::ScrollHandle,
+}
+
+impl Panel {
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        focus: FocusHandle,
+        shell: Arc<dyn crate::shell::Shell>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let store = Store::global(cx);
+        cx.new(|cx| {
+            cx.subscribe(&store, |this: &mut Self, _, moves: &super::Renames, _| {
+                if let Some(new) = this
+                    .selected
+                    .as_deref()
+                    .and_then(|path| moves.rebased(path))
+                {
+                    this.selected = Some(new);
+                }
+            })
+            .detach();
+            cx.observe(&store, |this: &mut Self, _, cx| {
+                let data = &this.store.read(cx).data;
+                if this
+                    .active
+                    .is_some_and(|id| !data.folders.contains_key(&id))
+                {
+                    this.active = None;
+                    this.mode = Some(Mode::Browse);
+                    this.input_watch = None;
+                    this.inline = None;
+                }
+                if this.child.is_some_and(|id| !data.folders.contains_key(&id)) {
+                    this.child = None;
+                }
+                if this
+                    .selected
+                    .as_ref()
+                    .is_some_and(|path| !this.links(cx).iter().any(|l| &l.path == path))
+                {
+                    this.selected = None;
+                    this.mode = Some(Mode::Browse);
+                    this.input_watch = None;
+                    this.inline = None;
+                }
+                this.load_widths(cx);
+                this.scan_files(cx);
+                cx.notify();
+            })
+            .detach();
+            Self {
+                workspace,
+                store,
+                focus,
+                shell,
+                inline: None,
+                input: cx.new(|cx| TextInput::new("", cx)),
+                input_watch: None,
+                active: None,
+                selected: None,
+                child: None,
+                mode: None,
+                details: HashMap::new(),
+                forward: false,
+                resizing: Default::default(),
+                menu: None,
+                sort: Col::Name,
+                widths: HashMap::new(),
+                measures: HashMap::new(),
+                descending: false,
+                message: String::new(),
+                request: 0,
+                scan: 0,
+                row_height: theme::h_row(),
+                horizontal: gpui::ScrollHandle::new(),
+                scroll: gpui::ScrollHandle::new(),
+            }
+        })
+    }
+
+    fn title(&self, cx: &App) -> SharedString {
+        self.active
+            .and_then(|id| self.store.read(cx).data.folders.get(&id))
+            .map_or_else(|| t!("vf.title").into_owned(), |folder| folder.name.clone())
+            .into()
+    }
+
+    fn links<'a>(&self, cx: &'a App) -> &'a [catalog::Link] {
+        self.active
+            .and_then(|id| self.store.read(cx).data.folders.get(&id))
+            .map_or(&[], |folder| folder.links.as_slice())
+    }
+
+    fn scan_files(&mut self, cx: &mut Context<Self>) {
+        self.scan += 1;
+        let scan = self.scan;
+        let paths: Vec<_> = self.links(cx).iter().map(|l| l.path.clone()).collect();
+        if paths.is_empty() {
+            self.details.clear();
+            return;
+        }
+        let task = crate::ask::on_thread("vf-check", move || {
+            paths
+                .into_iter()
+                .map(|path| {
+                    let entry = path.metadata().ok().map(|m| {
+                        let kind = if m.is_dir() {
+                            arke_core::EntryKind::Dir
+                        } else {
+                            arke_core::EntryKind::File
+                        };
+                        let name = path
+                            .file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned();
+                        arke_core::Entry::new(name, kind, m.len(), m.modified().ok(), 0)
+                    });
+                    (path, entry)
+                })
+                .collect()
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(details) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.scan == scan {
+                        this.details = details;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn edit(&mut self, edit: impl FnOnce(&mut Catalog) -> bool, cx: &mut Context<Self>) -> bool {
+        let ok = self.store.update(cx, |store, cx| store.edit(edit, cx));
+        self.message = if ok {
+            String::new()
+        } else {
+            t!("vf.bad").into_owned()
+        };
+        cx.notify();
+        ok
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request += 1;
+        self.mode = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn go(&mut self, id: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active != id && self.mode.is_some() {
+            self.forward = false;
+        }
+        self.show(id, w, cx);
+    }
+
+    fn show(&mut self, id: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
+        self.load_widths(cx);
+        self.active = id.filter(|id| self.store.read(cx).data.folders.contains_key(id));
+        self.mode = Some(Mode::Browse);
+        self.input_watch = None;
+        self.inline = None;
+        self.selected = None;
+        self.child = None;
+        self.menu = None;
+        self.message.clear();
+        self.focus.focus(w, cx);
+        self.request += 1;
+        self.details.clear();
+        self.scroll = gpui::ScrollHandle::new();
+        self.scan_files(cx);
+        cx.notify();
+    }
+
+    fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let _ = self
+            .workspace
+            .update(cx, |ws, cx| ws.go_in_history(true, w, cx));
+    }
+    fn forward(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let _ = self
+            .workspace
+            .update(cx, |ws, cx| ws.go_in_history(false, w, cx));
+    }
+    fn up(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active {
+            let parent = self
+                .store
+                .read(cx)
+                .data
+                .folders
+                .get(&id)
+                .and_then(|f| f.parent);
+            self.go(parent, w, cx);
+        } else {
+            self.back(w, cx);
+        }
+    }
+
+    fn start(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.request += 1;
+        self.message.clear();
+        if mode == Mode::New {
+            let parent = self.active;
+            let mut created = None;
+            if self.edit(
+                |data| {
+                    created = data.new_folder(parent);
+                    created.is_some()
+                },
+                cx,
+            ) {
+                self.child = created;
+                self.selected = None;
+                self.begin_rename(Mode::Rename, window, cx);
+            }
+            return;
+        }
+        if matches!(mode, Mode::Rename | Mode::Alias) {
+            return self.begin_rename(mode, window, cx);
+        }
+        self.mode = Some(mode);
+        self.focus.focus(window, cx);
+        if mode == Mode::Relink {
+            let text = self
+                .selected
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            self.input.update(cx, |input, cx| {
+                input.set_text(text, cx);
+                input.select_all_text(cx);
+            });
+            self.input_watch = Some(cx.subscribe_in(
+                &self.input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Confirm => this.submit(window, cx),
+                    InputEvent::Cancel => this.cancel(window, cx),
+                    InputEvent::Changed => {}
+                },
+            ));
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn cancel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.request += 1;
+        self.mode = Some(Mode::Browse);
+        self.input_watch = None;
+        self.inline = None;
+        self.menu = None;
+        self.message.clear();
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().trim().to_owned();
+        let target = self.child.or(self.active);
+        let parent = target.and_then(|id| self.store.read(cx).data.folders.get(&id)?.parent);
+        match (self.mode, target) {
+            (Some(Mode::Relink), Some(_)) => {
+                self.resolve(PathBuf::from(text), true, window, cx);
+                return;
+            }
+            (Some(Mode::Delete), Some(id)) => {
+                if !self.edit(
+                    |data| {
+                        data.remove_branch(id);
+                        true
+                    },
+                    cx,
+                ) {
+                    return;
+                }
+                self.go(parent, window, cx);
+            }
+            _ => return,
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        path: PathBuf,
+        relink: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(id), Some(old)) = (self.active, self.selected.clone()) else {
+            return;
+        };
+        if !path.is_absolute() {
+            self.message = t!("vf.full").into_owned();
+            cx.notify();
+            return;
+        }
+        self.request += 1;
+        let request = self.request;
+        let probe = crate::ask::on_thread("vf-path", move || {
+            let kind = path.metadata().map(|m| m.is_dir()).ok();
+            (path, kind)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((path, kind)) = probe.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if request != this.request
+                    || this.selected.as_ref() != Some(&old)
+                    || this.active != Some(id)
+                {
+                    return;
+                }
+                let Some(is_dir) = kind else {
+                    this.message = t!("vf.missing").into_owned();
+                    if !relink {
+                        this.details.insert(path, None);
+                    }
+                    cx.notify();
+                    return;
+                };
+                if relink {
+                    if this.edit(|data| data.update_link(id, &old, Edit::Relink(path)), cx) {
+                        this.show(Some(id), window, cx);
+                    }
+                } else {
+                    let _ = this.workspace.update(cx, |ws, cx| {
+                        if is_dir {
+                            ws.navigate_active(path, window, cx);
+                        } else {
+                            ws.open_with_shell(path, cx);
+                        }
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn remove(&mut self, cx: &mut Context<Self>) {
+        if let (Some(id), Some(path)) = (self.active, self.selected.take()) {
+            self.edit(|data| data.update_link(id, &path, Edit::Remove), cx);
+        }
+    }
+
+    fn move_to(&mut self, parent: Option<Id>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.child.or(self.active) else {
+            return;
+        };
+        let Some(folder) = self.store.read(cx).data.folders.get(&id) else {
+            return self.close(window, cx);
+        };
+        let name = folder.name.clone();
+        if self.edit(|data| data.change(id, parent, &name), cx) {
+            self.show(self.active, window, cx);
+        }
+    }
+
+    fn open_selected(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.child {
+            self.go(Some(id), w, cx);
+        } else if let Some(path) = self.selected.clone() {
+            self.resolve(path, false, w, cx);
+        }
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(w) {
+            return;
+        }
+        let key = e.keystroke.key.as_str();
+        if self.menu.take().is_some() {
+            cx.notify();
+            if key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if self.mode != Some(Mode::Browse) {
+            if key == "escape" {
+                self.cancel(w, cx);
+            } else {
+                return;
+            }
+        } else {
+            match key {
+                "escape" => {
+                    self.selected = None;
+                    self.child = None;
+                    cx.notify();
+                }
+                "backspace" => self.back(w, cx),
+                "left" if e.keystroke.modifiers.alt => self.back(w, cx),
+                "right" if e.keystroke.modifiers.alt => self.forward(w, cx),
+                "up" if e.keystroke.modifiers.alt => self.up(w, cx),
+                "down" | "up" | "home" | "end" => self.select_row(key, cx),
+                "enter" => self.open_selected(w, cx),
+                "delete" if self.child.is_some() => self.start(Mode::Delete, w, cx),
+                "delete" => self.remove(cx),
+                "f2" if self.selected.is_some() => self.start(Mode::Alias, w, cx),
+                "f2" if self.child.is_some() || self.active.is_some() => {
+                    self.start(Mode::Rename, w, cx)
+                }
+                "f5" => self.scan_files(cx),
+                "n" if e.keystroke.modifiers.control && e.keystroke.modifiers.shift => {
+                    self.start(Mode::New, w, cx)
+                }
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+    }
+}

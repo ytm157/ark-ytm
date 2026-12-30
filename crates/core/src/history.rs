@@ -42,6 +42,15 @@ pub enum NavPage {
 pub enum Location {
     /// A folder.
     Folder(PathBuf),
+    /// A catalog entry, never a path on disk. Selection belongs to this visit.
+    VirtualFolder {
+        /// None identifies the catalog root.
+        id: Option<u64>,
+        /// Label to display in history menus.
+        title: String,
+        /// Original path of the selected reference, when present.
+        selected: Option<PathBuf>,
+    },
     /// A page shown over the tab.
     Page(NavPage),
 }
@@ -51,7 +60,7 @@ impl Location {
     pub fn as_folder(&self) -> Option<&Path> {
         match self {
             Self::Folder(path) => Some(path),
-            Self::Page(_) => None,
+            Self::Page(_) | Self::VirtualFolder { .. } => None,
         }
     }
 }

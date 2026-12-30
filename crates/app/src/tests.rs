@@ -167,6 +167,7 @@ mod version_marks;
 mod views;
 #[cfg(windows)]
 mod virtual_drop;
+mod virtual_folders;
 mod whats_new;
 mod whats_new_steps;
 mod windows;

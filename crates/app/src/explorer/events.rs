@@ -982,9 +982,8 @@ impl Explorer {
         self.failed = None;
         let previous = self.model.as_ref().map(|m| m.path.clone());
         // A page over the pane (Home) is what is left, not the folder under it.
-        let from_page = self.page.is_some();
-        // Where the pane was: the page over it, else the folder.
-        let from = self.here();
+        let from_page = self.page.is_some() || pending.from_virtual.is_some();
+        let from = pending.from_virtual.or_else(|| self.here());
         let to = Location::Folder(path.to_path_buf());
         let stepped = pending.kind == NavKind::New
             && !pending.fresh

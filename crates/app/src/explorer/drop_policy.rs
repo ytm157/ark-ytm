@@ -364,6 +364,8 @@ pub(crate) enum Target {
     RecycleBin,
     /// The shelf: its sidebar row or the rail's Shelf button.
     Shelf,
+    /// A virtual folder accepts paths only, with the same link-only rules as tags.
+    VirtualFolder,
     /// A tag in the list of tags: files let go there get it.
     Tag,
     /// A saved workspace's icon: a picture, an icon, a program or a shortcut let go there becomes
@@ -649,6 +651,7 @@ pub(crate) enum Insert {
 /// The drag card's line: a locale key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Label {
+    AddReference,
     Move,
     Copy,
     Shortcut,
@@ -683,6 +686,7 @@ impl Label {
             Self::Choose => "dnd.will_ask",
             Self::AddToShelf => "menu.add_to_shelf",
             Self::AddTag => "tag.add",
+            Self::AddReference => "vf.drop",
             Self::SetIcon => "dnd.set_icon",
             Self::AddFavorite => "sidebar.add_favorite",
             Self::Recycle => "op.recycle",
@@ -833,7 +837,11 @@ fn files(input: &DropInput<'_>) -> DropDecision {
         Target::BrokenShortcut => refused(Some(Label::BrokenShortcut), None),
         Target::RecycleBin => recycle(input),
         Target::Shelf => shelf(input),
-        Target::Tag => add_tag(input),
+        // A move-only source may delete its original after a successful drop.
+        Target::VirtualFolder if !input.allowed.links && !input.allowed.copy => {
+            refused(Some(Label::NoTarget), None)
+        }
+        Target::Tag | Target::VirtualFolder => add_tag(input),
         Target::Workspace => set_icon(input),
         Target::Split => open_beside(input),
         Target::Back => refused(Some(Label::NoTarget), Some(spring(SpringAction::Back))),
@@ -1143,7 +1151,11 @@ fn add_tag(input: &DropInput<'_>) -> DropDecision {
         accepts: true,
         ole_effect: Some(shown.effect()),
         highlight: Highlight::AddTo,
-        label: Some(Label::AddTag),
+        label: Some(if input.target == Target::VirtualFolder {
+            Label::AddReference
+        } else {
+            Label::AddTag
+        }),
         keys_matter: false,
         spring: None,
     }
@@ -1255,6 +1267,7 @@ fn favorite(target: Target) -> DropDecision {
         | Target::UnreadShortcut
         | Target::BrokenShortcut
         | Target::Shelf
+        | Target::VirtualFolder
         | Target::Tag
         | Target::Workspace
         | Target::Split
@@ -2836,6 +2849,19 @@ mod tests {
             effect(drag(Source::External, Target::RecycleBin)),
             Some(DropEffect::Move)
         );
+        for source in [Source::External, Source::Files] {
+            let dropped = drag(source, Target::VirtualFolder).shift();
+            assert_eq!(effect(dropped), Some(DropEffect::Link));
+        }
+        let move_only = Allowed {
+            moves: true,
+            links: false,
+            copy: false,
+        };
+        assert_eq!(
+            effect(drag(Source::External, Target::VirtualFolder).allowing(move_only)),
+            None
+        );
         // The shelf and the favorites hold references.
         assert_eq!(
             effect(drag(Source::External, Target::Shelf)),
@@ -2952,6 +2978,7 @@ mod tests {
             Label::Shortcut,
             Label::Choose,
             Label::AddToShelf,
+            Label::AddReference,
             Label::AddFavorite,
             Label::Recycle,
             Label::DeletePermanently,

@@ -81,6 +81,7 @@ mod tooltips;
 #[cfg(windows)]
 mod uninstall_page;
 pub(crate) mod update_page;
+pub(crate) mod virtual_folders;
 mod welcome;
 pub(crate) mod whats_new_page;
 mod workspace_card;

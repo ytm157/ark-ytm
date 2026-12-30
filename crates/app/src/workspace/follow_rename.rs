@@ -21,7 +21,7 @@ use crate::shelf::ShelfStore;
 pub(crate) struct Renames(HashMap<String, PathBuf>);
 
 impl Renames {
-    fn new<'a>(renamed: impl IntoIterator<Item = (&'a Path, &'a Path)>) -> Self {
+    pub(super) fn new<'a>(renamed: impl IntoIterator<Item = (&'a Path, &'a Path)>) -> Self {
         Self(
             renamed
                 .into_iter()

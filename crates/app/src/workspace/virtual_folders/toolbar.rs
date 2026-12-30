@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Arke-ytm fork, added 2026-12-30.
+
+use super::*;
+
+impl Panel {
+    fn tool(
+        icon: Icon,
+        label: impl Into<String>,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let label = label.into();
+        let id = format!("vf-button-{label}");
+        IconButton::new(SharedString::from(id.clone()), icon, label.clone())
+            .selector(id)
+            .size(IconButtonSize::Compact)
+            .into_div()
+            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| action(this, w, cx)))
+            .tooltip_below(label)
+            .into_any_element()
+    }
+
+    fn crumb(&self, id: Option<Id>, text: String, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id(("vf-crumb", id.unwrap_or_default()))
+            .debug_selector(move || format!("vf-crumb-{}", id.unwrap_or_default()))
+            .h(theme::h_ctl_sm())
+            .px(theme::s_8())
+            .rounded(theme::r_4())
+            .flex()
+            .items_center()
+            .min_w_0()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::wash()))
+            .when(id == self.active, |d| d.font_weight(theme::FW_STRONG))
+            .child(div().truncate().child(text))
+            .on_click(cx.listener(move |s, _, w, cx| s.go(id, w, cx)))
+    }
+
+    fn address(&self, cx: &Context<Self>) -> Div {
+        let data = &self.store.read(cx).data;
+        let mut chain = Vec::new();
+        let mut next = self.active;
+        while let Some(id) = next {
+            let Some(folder) = data.folders.get(&id) else {
+                break;
+            };
+            chain.push((id, folder.name.clone()));
+            next = folder.parent;
+        }
+        let mut bar = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .overflow_hidden()
+            .h(theme::h_ctl())
+            .bg(theme::wash())
+            .rounded(theme::r_8())
+            .px(theme::s_4())
+            .child(self.crumb(None, t!("vf.title").into_owned(), cx));
+        for (id, name) in chain.into_iter().take(4).rev() {
+            if Some(id) == self.active
+                && self.child.is_none()
+                && self.mode == Some(Mode::Rename)
+                && let Some(inline) = &self.inline
+            {
+                bar = bar.child(inline.field());
+                break;
+            }
+            bar = bar
+                .child(
+                    svg()
+                        .flex_none()
+                        .path(Icon::ChevronRight.path())
+                        .size(theme::icon_sm())
+                        .text_color(theme::text_subtle()),
+                )
+                .child(self.crumb(Some(id), name, cx));
+        }
+        bar
+    }
+
+    pub(super) fn toolbar(&self, cx: &Context<Self>) -> Div {
+        let mut row = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme::s_4())
+            .px(theme::s_8())
+            .py(theme::s_8())
+            .child(Self::tool(Icon::ArrowLeft, t!("nav.back"), cx, Self::back))
+            .when(self.forward, |d| {
+                d.child(Self::tool(
+                    Icon::ArrowRight,
+                    t!("nav.forward"),
+                    cx,
+                    Self::forward,
+                ))
+            })
+            .child(Self::tool(Icon::ArrowUp, t!("nav.up"), cx, Self::up))
+            .child(self.address(cx))
+            .child(Self::tool(
+                Icon::Refresh,
+                t!("nav.refresh"),
+                cx,
+                |s, _, cx| {
+                    s.scan_files(cx);
+                    cx.notify();
+                },
+            ));
+        if self.mode != Some(Mode::Browse) {
+            return row;
+        }
+        if self.selected.is_some() {
+            row = row
+                .child(Self::tool(Icon::Rename, t!("vf.alias"), cx, |s, w, c| {
+                    s.start(Mode::Alias, w, c)
+                }))
+                .child(Self::tool(
+                    Icon::CopyPath,
+                    t!("menu.copy_path"),
+                    cx,
+                    Self::copy_path,
+                ))
+                .child(Self::tool(
+                    Icon::Folder,
+                    t!("shelf.show_in_folder"),
+                    cx,
+                    Self::reveal,
+                ))
+                .child(Self::tool(Icon::Link, t!("vf.relocate"), cx, |s, w, c| {
+                    s.start(Mode::Relink, w, c)
+                }))
+                .child(Self::tool(Icon::Trash, t!("vf.remove"), cx, |s, _, c| {
+                    s.remove(c)
+                }));
+        } else {
+            row = row.child(Self::tool(Icon::FolderPlus, t!("vf.sub"), cx, |s, w, c| {
+                s.start(Mode::New, w, c)
+            }));
+            if self.active.is_some() || self.child.is_some() {
+                row = row
+                    .child(Self::tool(
+                        Icon::Rename,
+                        t!("menu.rename"),
+                        cx,
+                        |s, w, c| s.start(Mode::Rename, w, c),
+                    ))
+                    .child(Self::tool(
+                        Icon::Subfolders,
+                        t!("vf.move"),
+                        cx,
+                        |s, w, c| s.start(Mode::Move, w, c),
+                    ))
+                    .child(Self::tool(Icon::Trash, t!("vf.del"), cx, |s, w, c| {
+                        s.start(Mode::Delete, w, c)
+                    }));
+            }
+        }
+        row
+    }
+
+    fn targets(&self, cx: &Context<Self>) -> AnyElement {
+        let data = &self.store.read(cx).data;
+        let target = self.child.or(self.active);
+        let mut rows = div()
+            .id("vf-targets")
+            .max_h(theme::scaled_px(210.))
+            .overflow_y_scroll()
+            .child(
+                Button::new("vf-root", t!("vf.root").into_owned())
+                    .variant(ButtonVariant::Quiet)
+                    .on_click(cx.listener(|s, _, w, c| s.move_to(None, w, c))),
+            );
+        for (id, level) in data.tree(&HashSet::new()) {
+            if target.is_some_and(|active| data.allowed_parent(active, Some(id))) {
+                rows = rows.child(
+                    div()
+                        .id(("vf-target", id))
+                        .flex()
+                        .items_center()
+                        .gap(theme::s_8())
+                        .pl(theme::scaled_px(12. + 14. * level.min(12) as f32))
+                        .h(theme::h_row())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::wash()))
+                        .child(crate::assets::tinted(
+                            Icon::Folder,
+                            theme::icon(),
+                            theme::text_muted(),
+                        ))
+                        .child(data.folders[&id].name.clone())
+                        .on_click(cx.listener(move |s, _, w, c| s.move_to(Some(id), w, c))),
+                );
+            }
+        }
+        rows.into_any_element()
+    }
+
+    pub(super) fn editor(&self, cx: &Context<Self>) -> Option<Div> {
+        let mode = self.mode?;
+        let label = match mode {
+            Mode::Browse | Mode::New | Mode::Rename | Mode::Alias => return None,
+            Mode::Relink => t!("vf.full"),
+            Mode::Move => t!("vf.choose"),
+            Mode::Delete => t!("vf.delete_note"),
+        };
+        let cancel = t!("confirm.cancel").into_owned();
+        let save = if mode == Mode::Delete {
+            t!("vf.del")
+        } else {
+            t!("owncmd.save")
+        }
+        .into_owned();
+        let mut line = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme::s_8())
+            .child(
+                div()
+                    .text_color(theme::text_muted())
+                    .text_size(theme::fs_12())
+                    .child(label.into_owned()),
+            );
+        if matches!(mode, Mode::Move | Mode::Delete) {
+            line = line.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(theme::FW_STRONG)
+                    .child(
+                        self.child
+                            .and_then(|id| self.store.read(cx).data.folders.get(&id))
+                            .map_or_else(|| self.title(cx), |f| f.name.clone().into()),
+                    ),
+            );
+        } else {
+            line = line.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(theme::s_8())
+                    .py(theme::s_4())
+                    .rounded(theme::r_4())
+                    .bg(theme::paper())
+                    .border_b_2()
+                    .border_color(theme::accent_hover())
+                    .child(self.input.clone()),
+            );
+        }
+        line = line.child(
+            Button::new("vf-cancel", cancel.clone())
+                .selector(format!("vf-button-{cancel}"))
+                .variant(ButtonVariant::Quiet)
+                .on_click(cx.listener(|s, _, w, c| s.cancel(w, c))),
+        );
+        if mode != Mode::Move {
+            line = line.child(
+                Button::new("vf-save", save.clone())
+                    .selector(format!("vf-button-{save}"))
+                    .variant(if mode == Mode::Delete {
+                        ButtonVariant::Danger
+                    } else {
+                        ButtonVariant::Primary
+                    })
+                    .on_click(cx.listener(|s, _, w, c| s.submit(w, c))),
+            );
+        }
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .mx(theme::s_12())
+                .mb(theme::s_8())
+                .p(theme::s_8())
+                .gap(theme::s_4())
+                .rounded(theme::r_8())
+                .bg(theme::wash())
+                .child(line)
+                .when(mode == Mode::Move, |d| d.child(self.targets(cx))),
+        )
+    }
+}

@@ -902,7 +902,10 @@ impl TagStore {
     fn follow(&mut self, went: Went, cx: &mut Context<Self>) {
         let revision = self.items.revision();
         let again = match went {
-            Went::Moved(pairs) => self.items.moved(&pairs),
+            Went::Moved(pairs) => {
+                crate::workspace::virtual_folders::follow_moves(&pairs, cx);
+                self.items.moved(&pairs)
+            }
             Went::Copied(pairs) => pairs
                 .iter()
                 .flat_map(|(from, to)| self.items.copied(from, to))

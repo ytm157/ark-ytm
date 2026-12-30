@@ -244,6 +244,22 @@ impl Workspace {
                     cx,
                 );
             }
+            ExplorerEvent::VirtualFolder { id, selected, kind } => {
+                if *kind == arke_core::NavKind::New {
+                    self.note_navigation(source.entity_id(), cx);
+                } else {
+                    self.hide_pages_of(source, window, cx);
+                    super::virtual_folders::Location::restore(
+                        source,
+                        *id,
+                        selected.clone(),
+                        window,
+                        cx,
+                    );
+                    self.history_landed(source.entity_id(), *kind, cx);
+                }
+                cx.notify();
+            }
             // Record once per real navigation. Doing this in observe would make two panes trigger each other via settings.
             ExplorerEvent::PageShown { .. } | ExplorerEvent::PageHidden { .. } => {
                 self.on_history_page(source, event, window, cx);

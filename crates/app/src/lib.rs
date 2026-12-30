@@ -674,6 +674,9 @@ fn app_main(mut args: Args) {
             },
             cx,
         );
+        if bench.is_none() {
+            workspace::virtual_folders::init(cx);
+        }
         follow_language_setting(&store, cx);
         follow_update_route(&store, cx);
         let remotes = remote_shell::start(&store, cx);

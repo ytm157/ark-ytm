@@ -53,7 +53,8 @@ impl Explorer {
     /// Path to show right now: the target while navigating, so feedback is immediate. `None` while
     /// the pane lists the shelf, which is in no folder.
     pub(crate) fn display_path(&self) -> Option<&Path> {
-        self.kept_path().filter(|_| !self.shows_shelf())
+        self.kept_path()
+            .filter(|_| !self.shows_shelf() && self.virtual_folder.is_none())
     }
 
     /// The folder the pane is on, or would be without the shelf's list over it: what its tab is
@@ -81,7 +82,7 @@ impl Explorer {
     pub(crate) fn current_path(&self) -> Option<&Path> {
         self.model
             .as_ref()
-            .filter(|_| !self.shows_shelf())
+            .filter(|_| !self.shows_shelf() && self.virtual_folder.is_none())
             .map(|m| m.path.as_path())
     }
 
@@ -112,6 +113,9 @@ impl Explorer {
     /// Tab title: the folder's ([`Self::folder_title`]), or "Search results in …" while search
     /// results show in its place, as File Explorer names a search tab (#562).
     pub(crate) fn tab_title(&self) -> SharedString {
+        if let Some(location) = &self.virtual_folder {
+            return location.title.clone();
+        }
         match self.search_place() {
             Some(place) => t!("search.results_in", place = place).into_owned().into(),
             None => self.folder_title(),
@@ -296,6 +300,14 @@ impl Explorer {
         select: Vec<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
+        let from_virtual = if kind == NavKind::Refresh {
+            None
+        } else {
+            self.virtual_folder
+                .take()
+                .map(|here| here.snapshot())
+                .or_else(|| self.pending.as_mut()?.from_virtual.take())
+        };
         // A network location was opened, so the NAS is awake and global search can refresh its
         // index.
         crate::global_search::GlobalSearch::wake(&path, cx);
@@ -351,6 +363,7 @@ impl Explorer {
         self.probe_disc(&path, cx);
         self.watch_held_up(generation, path.clone(), cx);
         self.pending = Some(PendingNav {
+            from_virtual,
             generation,
             path,
             kind,
@@ -771,7 +784,35 @@ impl Explorer {
             return false;
         };
         match target {
+            Location::VirtualFolder {
+                id, ref selected, ..
+            } => {
+                let from = self.here();
+                self.history.commit(kind, from, &target);
+                self.page = None;
+                self.virtual_folder = None;
+                cx.emit(ExplorerEvent::VirtualFolder {
+                    id,
+                    selected: selected.clone(),
+                    kind,
+                });
+                cx.notify();
+            }
             Location::Folder(path) => {
+                if self.virtual_folder.is_some()
+                    && self
+                        .model
+                        .as_ref()
+                        .is_some_and(|m| same_folder(&m.path, &path))
+                    && self.pending.is_none()
+                {
+                    let from = self.here();
+                    self.history.commit(kind, from, &Location::Folder(path));
+                    self.virtual_folder = None;
+                    cx.emit(ExplorerEvent::PageHidden { kind });
+                    cx.notify();
+                    return true;
+                }
                 // The folder under the page is already shown, or still opening for the first
                 // time (a tab restored on Home): nothing to list, the page just goes.
                 let settled = self.model.is_none()
@@ -794,6 +835,7 @@ impl Explorer {
             Location::Page(page) => {
                 let from = self.here();
                 self.history.commit(kind, from, &Location::Page(page));
+                self.virtual_folder = None;
                 self.page = Some(page);
                 cx.emit(ExplorerEvent::PageShown { page, kind });
                 cx.notify();
@@ -804,7 +846,10 @@ impl Explorer {
 
     /// Where the pane is for the history: the page over it, else its folder (`None` before the
     /// first folder is listed).
-    pub(super) fn here(&self) -> Option<Location> {
+    pub(crate) fn here(&self) -> Option<Location> {
+        if let Some(folder) = &self.virtual_folder {
+            return Some(folder.snapshot());
+        }
         self.current_path().map(|path| {
             self.page
                 .map_or_else(|| Location::Folder(path.to_path_buf()), Location::Page)
