@@ -492,3 +492,118 @@ fn portable_virtual_folders_create_with_a_unique_name_and_valid_template(cx: &mu
         )]
     );
 }
+
+#[gpui::test]
+fn virtual_folders_clipboard_layout_and_video_ranges(cx: &mut TestAppContext) {
+    use crate::workspace::virtual_folders::initial_bytes;
+    use gpui::px;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let video = root.join("Clip.mp4");
+    let a = root.join("A.arkfolder");
+    let b = root.join("B.arkfolder");
+    for path in [&a, &b] {
+        std::fs::write(path, initial_bytes()).unwrap();
+    }
+    std::fs::write(&video, b"original").unwrap();
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        root,
+        vec![
+            file("A.arkfolder", 1),
+            file("B.arkfolder", 1),
+            file("Clip.mp4", 8),
+        ],
+    );
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), root.to_str().unwrap());
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "initial", loaded(root.to_str().unwrap()));
+    cx.simulate_resize(gpui::size(px(1450.), px(880.)));
+    refresh(cx);
+    press(cx, "name:Clip.mp4");
+    key(cx, "ctrl-x");
+    wait(cx, "real cut", |_| {
+        shell.clipboard.lock().as_ref().is_some_and(|(v, _)| v.cut)
+    });
+    view.update(cx, |v, c| v.open_file_elsewhere(a.clone(), c));
+    wait_until(cx, &view, "first", |v| v.tab_title() == "A");
+    refresh(cx);
+    key(cx, "ctrl-v");
+    wait(cx, "paste reference", |_| {
+        std::fs::read_to_string(&a).is_ok_and(|s| s.contains("Clip.mp4"))
+    });
+    refresh(cx);
+    assert!(drawn(cx, "vf-link-0"));
+    press(cx, &format!("vf-button-{}", t!("ctx.view_list")));
+    assert!(!drawn(cx, "vf-col-0"));
+    assert!(drawn(cx, "vf-link-0"));
+    press(cx, &format!("vf-button-{}", t!("ctx.view_icons")));
+    assert!(drawn(cx, "vf-link-0"));
+    press(cx, &format!("vf-button-{}", t!("ctx.view_details")));
+    assert!(drawn(cx, "vf-col-0"));
+    press(cx, &format!("vf-button-{}", t!("settings.sort_by")));
+    press(cx, "vf-sort-2");
+    press(cx, "vf-link-0");
+    key(cx, "f2 ctrl-a");
+    cx.simulate_input("Excerpt");
+    key(cx, "enter");
+    right_click(cx, "vf-link-0");
+    assert!(drawn(cx, "vf-properties") && drawn(cx, "vf-copy-ref"));
+    press(cx, "vf-ranges");
+    cx.simulate_input("1-3,5-7.25");
+    key(cx, "enter");
+    wait(cx, "save ranges", |_| {
+        std::fs::read_to_string(&a).is_ok_and(|s| s.contains("7250"))
+    });
+    refresh(cx);
+    check_segments(cx, &view, &shell);
+    key(cx, "ctrl-c");
+    wait(cx, "copy, never move originals", |_| {
+        shell
+            .clipboard
+            .lock()
+            .as_ref()
+            .is_some_and(|(v, _)| !v.cut && v.paths.as_slice() == std::slice::from_ref(&video))
+    });
+    view.update(cx, |v, c| v.open_file_elsewhere(b.clone(), c));
+    wait_until(cx, &view, "second", |v| v.tab_title() == "B");
+    refresh(cx);
+    press(cx, &format!("vf-button-{}", t!("ctx.paste")));
+    wait(cx, "copy reference with properties", |_| {
+        std::fs::read_to_string(&b).is_ok_and(|s| s.contains("7250") && s.contains("Excerpt"))
+    });
+    assert_eq!(std::fs::read(&video).unwrap(), b"original");
+    assert!(std::fs::read_to_string(a).unwrap().contains("Excerpt"));
+    press(cx, &format!("vf-button-{}", t!("ctx.split_on")));
+    assert_eq!(ws.read_with(cx, |s, _| s.pane_views().len()), 2);
+}
+
+fn check_segments(cx: &mut VisualTestContext, view: &Entity<Explorer>, shell: &FakeShell) {
+    use crate::video_host::{Command, Report};
+    key(cx, "enter");
+    let sent = |cmd: Command| shell.videos.commands().contains(&(1, cmd));
+    wait_until(cx, view, "first seek", |_| {
+        sent(Command::Seek { seconds: 1. }) && sent(Command::Play)
+    });
+    shell.videos.report(
+        1,
+        Report::Position {
+            session: 1,
+            position: 3.,
+        },
+    );
+    wait_until(cx, view, "skip gap", |_| {
+        sent(Command::Seek { seconds: 5. })
+    });
+    shell.videos.report(
+        1,
+        Report::Position {
+            session: 1,
+            position: 7.25,
+        },
+    );
+    wait_until(cx, view, "stop at end", |_| sent(Command::Pause));
+    key(cx, "escape");
+    assert!(!view.read_with(cx, |v, _| v.quick_look.open));
+}

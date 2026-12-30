@@ -625,6 +625,7 @@ impl Explorer {
                     cx,
                 );
             }
+            PreviewEvent::Step { .. } if self.virtual_folder.is_some() => {}
             PreviewEvent::Step { forward } => self.look_step(*forward, cx),
             PreviewEvent::CloseLook => self.close_quick_look(cx),
             PreviewEvent::Pressed => self.pressed_preview(window, cx),
@@ -891,10 +892,62 @@ impl Explorer {
         });
     }
 
+    /// Use the verified reference rather than the cursor in the last physical folder.
+    pub(crate) fn reference_preview(
+        &mut self,
+        path: PathBuf,
+        entry: Entry,
+        ranges: Vec<crate::workspace::virtual_folders::VideoRange>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.quick_look.open {
+            self.toggle_quick_look(cx);
+        }
+        self.preview.update(cx, |p, c| {
+            p.show(path, entry, c);
+            p.ranges = ranges;
+        });
+        self.sync_video(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn reference_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if !self.quick_look.open {
+            return false;
+        }
+        match key {
+            "escape" => {
+                if !self.video_leave_fullscreen(cx) {
+                    self.close_quick_look(cx);
+                }
+            }
+            "space" | "k" => {
+                if !self.video_toggle_play(cx) {
+                    self.close_quick_look(cx);
+                }
+            }
+            "left" => {
+                self.video_seek_by(-5., cx);
+            }
+            "right" => {
+                self.video_seek_by(5., cx);
+            }
+            "f" => {
+                self.video_toggle_fullscreen(cx);
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// Space: toggle Quick Look. Closing fades the card out; the item (and zoom) stay until the
     /// fade is over so the ghost doesn't change under it.
     pub(super) fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         self.quick_look.open = !self.quick_look.open;
+        if !self.quick_look.open {
+            self.preview.update(cx, |p, _| p.ranges.clear());
+        }
         if self.quick_look.open {
             self.quick_look.closing = None;
         } else {

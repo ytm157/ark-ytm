@@ -99,6 +99,7 @@ impl Panel {
             self.finish_rename(RenameEnd::Blur, w, cx);
         }
         self.cancel(w, cx);
+        self.marked.clear();
         self.child = child;
         self.selected = path;
     }

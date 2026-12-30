@@ -100,7 +100,7 @@ impl Explorer {
     }
 
     /// Puts these items on the shelf and says how many were new.
-    pub(super) fn add_paths_to_shelf(
+    pub(crate) fn add_paths_to_shelf(
         &mut self,
         targets: Vec<(PathBuf, bool)>,
         cx: &mut Context<Self>,

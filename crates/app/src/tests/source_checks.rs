@@ -2081,6 +2081,10 @@ const NOT_DRAWN: &[(&str, &str)] = &[
         "holds the virtual folder store entity, which every sidebar panel observes",
     ),
     (
+        "workspace/virtual_folders/clipboard.rs References",
+        "clipboard snapshot checked only at paste time against the system sequence number",
+    ),
+    (
         "workspace/welcome.rs WelcomeDecided",
         "the first run's welcome page was decided on at startup; never drawn",
     ),

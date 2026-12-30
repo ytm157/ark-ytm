@@ -6,7 +6,10 @@
 
 //! The tree is mounted in the sidebar. The reference list has its own focus
 //! scope so file-list actions (especially Delete) never target the original.
+mod attributes;
+pub(crate) use attributes::Range as VideoRange;
 mod catalog;
+mod clipboard;
 mod columns;
 mod document;
 mod history;
@@ -57,12 +60,34 @@ fn virtual_icon() -> impl IntoElement + use<> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetAction {
+    Shelf,
+    System,
+    Window,
+    Terminal,
+    Open,
+    Preview,
+    Relink,
+    With,
+    Properties,
+    Tab,
+    Beside,
+    Reveal,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Details,
+    List,
+    Icons,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Browse,
     New,
     Rename,
     Alias,
     Relink,
+    Ranges,
     Move,
     Delete,
 }
@@ -95,6 +120,9 @@ pub(crate) struct Panel {
     resizing: crate::explorer::Resizing,
     menu: Option<gpui::Point<gpui::Pixels>>,
     sort: Col,
+    layout: Layout,
+    sorting: bool,
+    marked: HashSet<PathBuf>,
     widths: HashMap<Col, gpui::Pixels>,
     measures: HashMap<Col, Vec<String>>,
     descending: bool,
@@ -171,6 +199,9 @@ impl Panel {
                 resizing: crate::explorer::Resizing::default(),
                 menu: None,
                 sort: Col::Name,
+                layout: Layout::Details,
+                sorting: false,
+                marked: HashSet::new(),
                 widths: HashMap::new(),
                 measures: HashMap::new(),
                 descending: false,
@@ -195,6 +226,20 @@ impl Panel {
         self.active
             .and_then(|id| self.store.read(cx).data.folders.get(&id))
             .map_or(&[], |folder| folder.links.as_slice())
+    }
+
+    fn current_link<'a>(&self, cx: &'a App) -> Option<&'a catalog::Link> {
+        self.links(cx)
+            .iter()
+            .find(|l| Some(&l.path) == self.selected.as_ref())
+    }
+    fn is_video(&self) -> bool {
+        self.selected
+            .as_ref()
+            .and_then(|p| self.details.get(p)?.as_ref())
+            .is_some_and(|e| {
+                arke_core::filetype::file_kind(e) == arke_core::filetype::FileKind::Video
+            })
     }
 
     fn source(&self, cx: &App) -> Option<PathBuf> {
@@ -294,6 +339,8 @@ impl Panel {
 
     fn show(&mut self, id: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
         self.load_widths(cx);
+        self.marked.clear();
+        self.sorting = false;
         self.active = id
             .filter(|id| self.store.read(cx).data.folders.contains_key(id))
             .or_else(|| self.root(cx));
@@ -357,6 +404,7 @@ impl Panel {
                 },
                 cx,
             ) {
+                self.marked.clear();
                 self.child = created;
                 self.selected = None;
                 self.begin_rename(Mode::Rename, window, cx);
@@ -368,11 +416,17 @@ impl Panel {
         }
         self.mode = Some(mode);
         self.focus.focus(window, cx);
-        if mode == Mode::Relink {
+        if matches!(mode, Mode::Relink | Mode::Ranges) {
             let text = self
                 .selected
                 .as_ref()
                 .map_or_else(String::new, |p| p.display().to_string());
+            let text = if mode == Mode::Ranges {
+                self.current_link(cx)
+                    .map_or_else(String::new, |l| l.attributes.text())
+            } else {
+                text
+            };
             self.input.update(cx, |input, cx| {
                 input.set_text(text, cx);
                 input.select_all_text(cx);
@@ -407,8 +461,21 @@ impl Panel {
         let target = self.child.or(self.active);
         let parent = target.and_then(|id| self.store.read(cx).data.folders.get(&id)?.parent);
         match (self.mode, target) {
+            (Some(Mode::Ranges), Some(id)) => {
+                let Some(path) = self.selected.clone() else {
+                    return;
+                };
+                let Some(ranges) = attributes::parse(&text) else {
+                    self.message = t!("vf.range_error").into_owned();
+                    cx.notify();
+                    return;
+                };
+                if self.edit(|data| data.update_link(id, &path, Edit::Ranges(ranges)), cx) {
+                    self.cancel(window, cx);
+                }
+            }
             (Some(Mode::Relink), Some(_)) => {
-                self.resolve(PathBuf::from(text), true, window, cx);
+                self.resolve(PathBuf::from(text), TargetAction::Relink, window, cx);
             }
             (Some(Mode::Delete), Some(id)) => {
                 if !self.edit(
@@ -429,7 +496,7 @@ impl Panel {
     fn resolve(
         &mut self,
         path: PathBuf,
-        relink: bool,
+        action: TargetAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -444,13 +511,33 @@ impl Panel {
         self.request += 1;
         let request = self.request;
         let file = self.source(cx);
+        let relink = action == TargetAction::Relink;
         let detached = !relink && self.detached(&path, cx);
         let source = file.clone();
         let probe = crate::ask::on_thread("vf-path", move || {
             if detached || file.as_ref().is_some_and(|f| !document::allowed(f, &path)) {
                 return (path, None);
             }
-            let kind = path.metadata().map(|m| m.is_dir()).ok();
+            let kind = path
+                .metadata()
+                .map(|m| {
+                    let kind = if m.is_dir() {
+                        arke_core::EntryKind::Dir
+                    } else {
+                        arke_core::EntryKind::File
+                    };
+                    arke_core::Entry::new(
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        kind,
+                        m.len(),
+                        m.modified().ok(),
+                        0,
+                    )
+                })
+                .ok();
             (path, kind)
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -465,7 +552,7 @@ impl Panel {
                 {
                     return;
                 }
-                let Some(is_dir) = kind else {
+                let Some(entry) = kind else {
                     this.message = if relink && source.is_some() {
                         t!("vf.outside").into_owned()
                     } else {
@@ -482,25 +569,118 @@ impl Panel {
                         this.show(Some(id), window, cx);
                     }
                 } else {
-                    let _ = this.workspace.update(cx, |ws, cx| {
-                        if is_dir {
-                            ws.navigate_active(path, window, cx);
-                        } else if is_file(&path) {
-                            let view = ws.active_view().clone();
-                            Location::open_file(&view, path, None, None, true, window, cx);
-                        } else {
-                            ws.open_with_shell(path, cx);
-                        }
-                    });
+                    this.dispatch_reference(path, entry, action, window, cx);
                 }
             });
         })
         .detach();
     }
 
+    fn dispatch_reference(
+        &mut self,
+        path: PathBuf,
+        entry: arke_core::Entry,
+        action: TargetAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_dir = entry.is_dir_like();
+        let ranges = self
+            .current_link(cx)
+            .map_or_else(Vec::new, |l| l.attributes.video_ranges.clone());
+        let panel = cx.entity();
+        let _ = self.workspace.update(cx, |ws, cx| {
+            let view = ws.active_view().clone();
+            if view
+                .read(cx)
+                .virtual_folder
+                .as_ref()
+                .is_none_or(|v| v.panel != panel)
+            {
+                return;
+            }
+            match action {
+                TargetAction::Preview | TargetAction::Open
+                    if action == TargetAction::Preview
+                        || (!ranges.is_empty()
+                            && arke_core::filetype::file_kind(&entry)
+                                == arke_core::filetype::FileKind::Video) =>
+                {
+                    view.update(cx, |e, c| {
+                        e.reference_preview(path, entry, ranges, window, c);
+                    });
+                    return;
+                }
+                TargetAction::Shelf => {
+                    return view.update(cx, |e, c| e.add_paths_to_shelf(vec![(path, is_dir)], c));
+                }
+                TargetAction::System => {
+                    return view.update(cx, |e, _| e.reveal_in_explorer(&[(path, is_dir)]));
+                }
+                TargetAction::Window if is_dir => {
+                    return crate::instance::open_new_window(Some(path));
+                }
+                TargetAction::Terminal if is_dir => {
+                    return view.update(cx, |e, _| e.open_terminal(&[(path, is_dir)]));
+                }
+                TargetAction::With => {
+                    return view.update(cx, |e, c| e.choose_app(path, window, c));
+                }
+                TargetAction::Properties => {
+                    return view.update(cx, |e, c| e.open_properties(vec![(path, is_dir)], c));
+                }
+                TargetAction::Tab if is_dir => {
+                    return ws.open_child_tab(ws.active, path, true, window, cx);
+                }
+                TargetAction::Beside if is_dir => {
+                    let spot = ws.spot_in_use();
+                    return ws.open_in_split(spot.tab, spot.pane, path, window, cx);
+                }
+                TargetAction::Reveal => {
+                    if let Some((parent, name)) = arke_core::path::folder_and_name(&path) {
+                        view.update(cx, |e, c| {
+                            e.navigate_selecting(
+                                parent,
+                                arke_core::NavKind::New,
+                                Some(name.into()),
+                                c,
+                            );
+                        });
+                        ws.focus_active(window, cx);
+                    }
+                    return;
+                }
+                TargetAction::Open => {}
+                _ => return,
+            }
+            if is_dir {
+                ws.navigate_active(path, window, cx);
+            } else if is_file(&path) {
+                let view = ws.active_view().clone();
+                Location::open_file(&view, path, None, None, true, window, cx);
+            } else {
+                ws.open_with_shell(path, cx);
+            }
+        });
+    }
+
     fn remove(&mut self, cx: &mut Context<Self>) {
-        if let (Some(id), Some(path)) = (self.active, self.selected.take()) {
-            self.edit(|data| data.update_link(id, &path, Edit::Remove), cx);
+        if let Some(id) = self.active {
+            let links = self.chosen(cx);
+            if links.is_empty() {
+                return;
+            }
+            self.marked.clear();
+            self.selected = None;
+            self.edit(
+                |data| {
+                    for l in links {
+                        data.update_link(id, &l.path, Edit::Remove);
+                    }
+                    true
+                },
+                cx,
+            );
         }
     }
 
@@ -522,7 +702,7 @@ impl Panel {
         if let Some(id) = self.child {
             self.go(Some(id), w, cx);
         } else if let Some(path) = self.selected.clone() {
-            self.resolve(path, false, w, cx);
+            self.resolve(path, TargetAction::Open, w, cx);
         }
     }
 
@@ -531,7 +711,17 @@ impl Panel {
             return;
         }
         let key = e.keystroke.key.as_str();
+        if self.workspace.upgrade().is_some_and(|ws| {
+            ws.read(cx)
+                .active_view()
+                .clone()
+                .update(cx, |e, c| e.reference_key(key, c))
+        }) {
+            cx.stop_propagation();
+            return;
+        }
         if self.menu.take().is_some() {
+            self.sorting = false;
             cx.notify();
             if key == "escape" {
                 cx.stop_propagation();
@@ -539,8 +729,17 @@ impl Panel {
             }
         }
         if self.mode == Some(Mode::Browse) {
+            let ctrl = e.keystroke.modifiers.control;
             match key {
+                "c" if ctrl && e.keystroke.modifiers.shift => self.copy_path(w, cx),
+                "c" if ctrl => self.copy(false, cx),
+                "x" if ctrl => self.copy(true, cx),
+                "v" if ctrl => self.paste(cx),
+                "a" if ctrl => self.select_all(cx),
+                "enter" if e.keystroke.modifiers.alt => self.properties(w, cx),
+                "space" => self.preview(w, cx),
                 "escape" => {
+                    self.marked.clear();
                     self.selected = None;
                     self.child = None;
                     cx.notify();

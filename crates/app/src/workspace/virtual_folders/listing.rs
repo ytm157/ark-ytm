@@ -34,6 +34,7 @@ impl Panel {
             "up" => current.map_or(last, |i| i.saturating_sub(1)),
             _ => current.map_or(0, |i| (i + 1).min(last)),
         };
+        self.marked.clear();
         self.child = rows[index].child;
         self.selected.clone_from(&rows[index].path);
         self.scroll.scroll_to_item(index);
@@ -140,21 +141,50 @@ impl Panel {
                 }
             })
     }
-    fn row(&mut self, row: Row, cx: &Context<Self>) -> AnyElement {
-        let selected = if let Some(id) = row.child {
-            self.child == Some(id)
-        } else {
-            self.selected == row.path
-        };
-        let key = row.child.map_or_else(
-            || format!("vf-link-{}", row.index),
-            |id| format!("vf-child-{id}"),
-        );
-        let icon = match &row.path {
-            None => virtual_icon().into_any_element(),
-            Some(p) if !row.folder => crate::explorer::path_icon(p, theme::icon()),
-            _ => crate::assets::tinted(Icon::Folder, theme::icon(), theme::text_muted()),
-        };
+    fn row_events(
+        d: gpui::Stateful<Div>,
+        child: Option<Id>,
+        path: Option<PathBuf>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let target = path.clone();
+        let d = d
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    s.context_menu(child, target.clone(), e.position, w, cx);
+                }),
+            )
+            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                if e.modifiers().control
+                    && let Some(path) = &path
+                    && s.mode == Some(Mode::Browse)
+                {
+                    if let Some(prev) = s.selected.take() {
+                        s.marked.insert(prev);
+                    }
+                    s.child = None;
+                    if s.marked.remove(path) {
+                        s.selected = s.marked.iter().next().cloned();
+                    } else {
+                        s.selected = Some(path.clone());
+                    }
+                    cx.notify();
+                    return;
+                }
+                s.pick(child, path.clone(), w, cx);
+                if e.click_count() == 2 {
+                    s.open_selected(w, cx);
+                }
+                cx.notify();
+            }));
+
+        d.into_any_element()
+    }
+
+    fn measure_row(&mut self, row: &Row) -> (String, String, String) {
         let date = row
             .modified
             .map_or_else(String::new, |time| self.shell.format_time_short(time));
@@ -169,8 +199,28 @@ impl Panel {
         {
             self.measures.entry(col).or_default().push(value.clone());
         }
-        let target = row.path.clone();
-        let name = if selected && let Some(inline) = &self.inline {
+        (date, path, size)
+    }
+    fn row(&mut self, row: Row, cx: &Context<Self>) -> AnyElement {
+        let selected = if let Some(id) = row.child {
+            self.child == Some(id)
+        } else {
+            self.selected == row.path || row.path.as_ref().is_some_and(|p| self.marked.contains(p))
+        };
+        let key = row.child.map_or_else(
+            || format!("vf-link-{}", row.index),
+            |id| format!("vf-child-{id}"),
+        );
+        let icon = match &row.path {
+            None => virtual_icon().into_any_element(),
+            Some(p) if !row.folder => crate::explorer::path_icon(p, theme::icon()),
+            _ => crate::assets::tinted(Icon::Folder, theme::icon(), theme::text_muted()),
+        };
+        let (date, path, size) = self.measure_row(&row);
+        let name = if self.selected == row.path
+            && self.child == row.child
+            && let Some(inline) = &self.inline
+        {
             inline.field()
         } else {
             div().truncate().child(row.name).into_any_element()
@@ -187,48 +237,57 @@ impl Panel {
             .when(selected, |d| d.bg(theme::selection()))
             .when(!selected, |d| d.hover(|s| s.bg(theme::wash())))
             .when(row.missing, |d| d.text_color(theme::text_subtle()))
-            .child(
-                self.cell(Col::Name)
-                    .gap(theme::s_8())
-                    .child(icon)
-                    .child(name),
-            )
-            .child(self.cell(Col::Modified).child(div().truncate().child(date)))
-            .child(
-                self.cell(Col::Type).child(
-                    div()
-                        .truncate()
-                        .when(row.child.is_some(), |d| {
-                            d.debug_selector(|| "vf-kind".to_owned())
-                                .px(theme::s_8())
-                                .rounded(theme::r_4())
-                                .bg(theme::signal_wash())
-                                .text_color(theme::signal())
-                                .text_size(theme::fs_12())
-                                .font_weight(theme::FW_STRONG)
-                        })
-                        .child(row.kind),
-                ),
-            )
-            .child(self.cell(Col::Size).child(div().truncate().child(size)))
-            .child(self.location_cell(path, row.index, cx))
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |s, e: &gpui::MouseDownEvent, w, cx| {
-                    cx.stop_propagation();
-                    s.context_menu(row.child, target.clone(), e.position, w, cx);
-                }),
-            )
-            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                cx.stop_propagation();
-                s.pick(row.child, row.path.clone(), w, cx);
-                if e.click_count() == 2 {
-                    s.open_selected(w, cx);
-                }
-                cx.notify();
-            }));
-
-        d.into_any_element()
+            .map(|d| match self.layout {
+                Layout::List => d.w(theme::scaled_px(238.)).child(icon).child(name),
+                Layout::Icons => d
+                    .w(theme::scaled_px(138.))
+                    .h(theme::scaled_px(100.))
+                    .flex_col()
+                    .justify_center()
+                    .child(match &row.path {
+                        Some(p) if !row.folder => {
+                            crate::explorer::path_icon(p, theme::scaled_px(40.))
+                        }
+                        _ if row.child.is_some() => crate::assets::tinted(
+                            Icon::Subfolders,
+                            theme::scaled_px(40.),
+                            theme::signal(),
+                        ),
+                        _ => crate::assets::tinted(
+                            Icon::Folder,
+                            theme::scaled_px(40.),
+                            theme::text_muted(),
+                        ),
+                    })
+                    .child(div().w_full().truncate().child(name)),
+                Layout::Details => d
+                    .child(
+                        self.cell(Col::Name)
+                            .gap(theme::s_8())
+                            .child(icon)
+                            .child(name),
+                    )
+                    .child(self.cell(Col::Modified).child(div().truncate().child(date)))
+                    .child(
+                        self.cell(Col::Type).child(
+                            div()
+                                .truncate()
+                                .when(row.child.is_some(), |d| {
+                                    d.debug_selector(|| "vf-kind".to_owned())
+                                        .px(theme::s_8())
+                                        .rounded(theme::r_4())
+                                        .bg(theme::signal_wash())
+                                        .text_color(theme::signal())
+                                        .text_size(theme::fs_12())
+                                        .font_weight(theme::FW_STRONG)
+                                })
+                                .child(row.kind),
+                        ),
+                    )
+                    .child(self.cell(Col::Size).child(div().truncate().child(size)))
+                    .child(self.location_cell(path, row.index, cx)),
+            });
+        Self::row_events(d, row.child, row.path, cx)
     }
 }
 
@@ -242,6 +301,9 @@ impl Render for Panel {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .when(self.layout != Layout::Details, |d| {
+                d.flex().flex_wrap().content_start().mx(theme::s_12())
+            })
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(|s, e: &gpui::MouseDownEvent, w, cx| {
@@ -290,7 +352,11 @@ impl Render for Panel {
             .when(!self.message.is_empty(), |d| {
                 d.child(div().px(theme::s_16()).child(self.message.clone()))
             })
-            .child(self.table(list, cx))
+            .child(if self.layout == Layout::Details {
+                self.table(list, cx)
+            } else {
+                list
+            })
             .children(self.menu_at(cx))
             .when_some(self.selected.as_ref(), |d, p| {
                 d.child(

@@ -6,7 +6,10 @@
 
 //! Only links are persisted. No operation in this model changes a filesystem entry.
 
-use super::portable;
+use super::{
+    attributes::{Attributes, Range},
+    portable,
+};
 use crate::json_store::{self, JsonFile, JsonStore, Parsed};
 use crate::workspace::Renames;
 use gpui::{App, AppContext, Context, Entity, Global};
@@ -17,13 +20,15 @@ use std::time::Duration;
 
 pub(super) type Id = u64;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Link {
     pub path: PathBuf,
     #[serde(default)]
     pub alias: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detached: bool,
+    #[serde(default, skip_serializing_if = "Attributes::is_empty")]
+    pub attributes: Attributes,
 }
 
 impl Link {
@@ -158,6 +163,7 @@ impl Catalog {
                     path,
                     alias: String::new(),
                     detached: false,
+                    attributes: Attributes::default(),
                 });
             }
         }
@@ -174,6 +180,7 @@ impl Catalog {
             Edit::Remove => {
                 folder.links.remove(index);
             }
+            Edit::Ranges(ranges) => folder.links[index].attributes.video_ranges = ranges,
             Edit::Alias(name) => {
                 let link = &mut folder.links[index];
                 let original = link.path.file_name().unwrap_or(link.path.as_os_str());
@@ -263,6 +270,7 @@ impl Catalog {
 pub(super) enum Edit {
     Remove,
     Alias(String),
+    Ranges(Vec<Range>),
     Relink(PathBuf),
 }
 

@@ -106,7 +106,7 @@ pub(super) fn decode(file: &Path, bytes: &[u8]) -> io::Result<Catalog> {
             folder.name = title(file);
         }
         for link in &mut folder.links {
-            if !valid(&link.path) {
+            if !valid(&link.path) || !super::attributes::valid(&link.attributes.video_ranges) {
                 return Err(invalid());
             }
             link.path = root.join(&link.path);

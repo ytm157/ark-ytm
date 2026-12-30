@@ -124,7 +124,56 @@ enum Status {
     Failed,
 }
 
+// A Quick Look session owns its own timeline. Ordinary previews have no ranges.
+#[derive(Default)]
+struct Segments {
+    ranges: Vec<crate::workspace::virtual_folders::VideoRange>,
+    at: usize,
+}
+enum Step {
+    Show,
+    Skip,
+    Seek(f64),
+    Stop,
+}
+impl Segments {
+    fn advance(&mut self, position: f64) -> Step {
+        if self.ranges.is_empty() {
+            return Step::Show;
+        }
+        let Some(range) = self.ranges.get(self.at) else {
+            return Step::Skip;
+        };
+        if position < range.start() {
+            return Step::Skip;
+        }
+        if position < range.end() {
+            return Step::Show;
+        }
+        self.at += 1;
+        match self.ranges.get(self.at) {
+            Some(next) => Step::Seek(next.start()),
+            None => Step::Stop,
+        }
+    }
+    fn seek(&mut self, seconds: f64) -> f64 {
+        if self.ranges.is_empty() {
+            return seconds;
+        }
+        self.at = self
+            .ranges
+            .partition_point(|r| r.end() <= seconds)
+            .min(self.ranges.len() - 1);
+        let r = self.ranges[self.at];
+        seconds.clamp(r.start(), (r.end() - 0.001).max(r.start()))
+    }
+    fn finished(&self) -> bool {
+        !self.ranges.is_empty() && self.at == self.ranges.len()
+    }
+}
+
 struct Playback {
+    segments: Segments,
     texture: crate::platform::SharedTexture,
     /// The ring the picture moved to after a size change, drawn from its first frame on.
     next_ring: Option<crate::platform::SharedTexture>,
@@ -354,6 +403,11 @@ impl PreviewPane {
         if sound.muted {
             session.send(Command::Mute { muted: true });
         }
+        if let Some(first) = self.ranges.first() {
+            session.send(Command::Seek {
+                seconds: first.start(),
+            });
+        }
         session.send(Command::Play);
         let (id, reports) = (session.id, session.reports.clone());
         let reports = cx.spawn_in(window, async move |this, cx| {
@@ -407,6 +461,30 @@ impl PreviewPane {
         let visible = view.controls.shown;
         let (mut notify, mut present, mut failed, mut unavailable) = (false, false, false, false);
         for report in reports {
+            if let (
+                Report::Frame { position, .. } | Report::Position { position, .. },
+                Status::Ready(play),
+                Some(session),
+            ) = (&report, &mut view.status, &view.session)
+            {
+                match play.segments.advance(*position) {
+                    Step::Show => {}
+                    Step::Skip => continue,
+                    Step::Seek(seconds) => {
+                        session.send(Command::Seek { seconds });
+                        play.position = seconds;
+                        play.progress_at = now;
+                        notify = true;
+                        continue;
+                    }
+                    Step::Stop => {
+                        session.send(Command::Pause);
+                        play.state = PlayState::Ended;
+                        notify = true;
+                        continue;
+                    }
+                }
+            }
             match (report, &mut view.status) {
                 (
                     Report::Opened {
@@ -425,6 +503,10 @@ impl PreviewPane {
                     // The host's answer for a file with sound and no picture: no size.
                     let audio_only = width == 0 && height == 0 && has_audio;
                     *status = Status::Ready(Playback {
+                        segments: Segments {
+                            ranges: self.ranges.clone(),
+                            at: 0,
+                        },
                         texture: ring(handles, width, height),
                         next_ring: None,
                         // No first frame to wait for.
@@ -498,6 +580,9 @@ impl PreviewPane {
                     play.position = position;
                 }
                 (Report::State { state, .. }, Status::Ready(play)) => {
+                    if play.segments.finished() {
+                        continue;
+                    }
                     if state == PlayState::Ended {
                         play.position = play.duration.unwrap_or(play.position);
                     }
@@ -700,6 +785,11 @@ impl PreviewPane {
             session.send(Command::Pause);
             play.state = PlayState::Paused;
         } else {
+            if play.state == PlayState::Ended && !play.segments.ranges.is_empty() {
+                let seconds = play.segments.seek(0.);
+                session.send(Command::Seek { seconds });
+                play.position = seconds;
+            }
             session.send(Command::Play);
             play.state = PlayState::Playing;
             play.progress_at = now;
@@ -734,6 +824,7 @@ impl PreviewPane {
             Some(duration) => seconds.clamp(0., duration),
             None => seconds.max(0.),
         };
+        let to = play.segments.seek(to);
         session.send(Command::Seek { seconds: to });
         play.position = to;
         play.drawn_position = to;
@@ -1324,5 +1415,37 @@ mod tests {
         assert_ne!(a.id, b.id);
         assert_eq!(a.current_index(), 0);
         assert_ne!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod virtual_folder_segments {
+    use super::*;
+    use crate::workspace::virtual_folders::VideoRange;
+    #[test]
+    fn skip_gaps_stop_and_restart() {
+        let mut s = Segments {
+            ranges: vec![
+                VideoRange {
+                    start_ms: 2000,
+                    end_ms: 4000,
+                },
+                VideoRange {
+                    start_ms: 6000,
+                    end_ms: 7000,
+                },
+            ],
+            at: 0,
+        };
+        assert!(matches!(s.advance(1.), Step::Skip));
+        assert!(matches!(s.advance(2.), Step::Show));
+        assert!(matches!(s.advance(4.), Step::Seek(6.)));
+        assert!(matches!(s.advance(4.01), Step::Skip));
+        assert!(matches!(s.advance(6.5), Step::Show));
+        assert!(matches!(s.advance(7.), Step::Stop));
+        assert!(s.finished());
+        assert_eq!(s.seek(0.), 2.);
+        assert_eq!(s.seek(4.5), 6.);
+        assert!(matches!(Segments::default().advance(9.), Step::Show));
     }
 }

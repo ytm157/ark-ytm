@@ -149,6 +149,7 @@ pub(crate) enum PreviewEvent {
 pub(crate) struct PreviewPane {
     /// What it draws from its pane's state.
     pub(super) props: PreviewProps,
+    pub(super) ranges: Vec<crate::workspace::virtual_folders::VideoRange>,
     /// The file system and the shell, which the reads go through.
     pub(super) services: Services,
     /// Where background reads send their results: the pane's channel, whose events the pane hands
@@ -179,6 +180,7 @@ impl PreviewPane {
         PdfCache::register_droppable(cx);
         Self {
             props: PreviewProps::default(),
+            ranges: Vec::new(),
             services,
             events_tx,
             preview: None,

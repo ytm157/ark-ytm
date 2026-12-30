@@ -682,7 +682,7 @@ impl Explorer {
         });
     }
 
-    fn reveal_in_explorer(&self, targets: &[(PathBuf, bool)]) {
+    pub(crate) fn reveal_in_explorer(&self, targets: &[(PathBuf, bool)]) {
         let (path, select) = match targets.first() {
             Some((p, _)) => (p.clone(), true),
             None => match self.current_path() {

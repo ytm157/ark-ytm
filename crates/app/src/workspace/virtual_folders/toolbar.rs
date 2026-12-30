@@ -88,7 +88,7 @@ impl Panel {
     }
 
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> Div {
-        let mut row = div()
+        let row = div()
             .flex_none()
             .flex()
             .items_center()
@@ -118,10 +118,89 @@ impl Panel {
         if self.mode != Some(Mode::Browse) {
             return row;
         }
+        let mut actions = self.selection_tools(cx);
+        if self.active.is_some() {
+            actions = actions.child(Self::tool(Icon::Paste, t!("ctx.paste"), cx, |s, _, c| {
+                s.paste(c);
+            }));
+        }
+        actions = actions
+            .child(Self::tool(Icon::FolderPlus, t!("vf.sub"), cx, |s, w, c| {
+                s.start(Mode::New, w, c);
+            }))
+            .child(div().flex_1())
+            .child(Self::tool(
+                Icon::Sort,
+                t!("settings.sort_by"),
+                cx,
+                Self::sort_menu,
+            ));
+        for (layout, icon, label) in [
+            (Layout::Details, Icon::ViewList, t!("ctx.view_details")),
+            (Layout::List, Icon::ViewFlow, t!("ctx.view_list")),
+            (Layout::Icons, Icon::ViewGrid, t!("ctx.view_icons")),
+        ] {
+            actions = actions.child(
+                div()
+                    .flex_none()
+                    .rounded(theme::r_4())
+                    .when(self.layout == layout, |d| d.bg(theme::signal_wash()))
+                    .child(Self::tool(icon, label, cx, move |s, _, cx| {
+                        s.view(layout, cx);
+                    })),
+            );
+        }
+        let split = self
+            .workspace
+            .upgrade()
+            .is_some_and(|ws| ws.read(cx).tabs[ws.read(cx).active].is_split());
+        actions = actions
+            .child(Self::tool(
+                Icon::Preview,
+                t!("settings.preview"),
+                cx,
+                Self::preview,
+            ))
+            .child(Self::tool(
+                Icon::Split,
+                if split {
+                    t!("ctx.split_off")
+                } else {
+                    t!("ctx.split_on")
+                },
+                cx,
+                Self::split,
+            ));
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(row)
+            .child(actions)
+    }
+
+    fn selection_tools(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let mut actions = div()
+            .id("vf-actions")
+            .flex()
+            .items_center()
+            .gap(theme::s_4())
+            .px(theme::s_8())
+            .pb(theme::s_4())
+            .overflow_x_scroll();
         if self.selected.is_some() {
-            row = row
+            actions = actions
+                .child(Self::tool(Icon::Cut, t!("sel.cut"), cx, |s, _, c| {
+                    s.copy(true, c);
+                }))
+                .child(Self::tool(Icon::Copy, t!("sel.copy"), cx, |s, _, c| {
+                    s.copy(false, c);
+                }))
                 .child(Self::tool(Icon::Rename, t!("vf.alias"), cx, |s, w, c| {
                     s.start(Mode::Alias, w, c);
+                }))
+                .child(Self::tool(Icon::Trash, t!("vf.remove"), cx, |s, _, c| {
+                    s.remove(c);
                 }))
                 .child(Self::tool(
                     Icon::CopyPath,
@@ -137,34 +216,31 @@ impl Panel {
                 ))
                 .child(Self::tool(Icon::Link, t!("vf.relocate"), cx, |s, w, c| {
                     s.start(Mode::Relink, w, c);
-                }))
-                .child(Self::tool(Icon::Trash, t!("vf.remove"), cx, |s, _, c| {
-                    s.remove(c);
                 }));
-        } else {
-            row = row.child(Self::tool(Icon::FolderPlus, t!("vf.sub"), cx, |s, w, c| {
-                s.start(Mode::New, w, c);
-            }));
-            if self.editable(cx) {
-                row = row
-                    .child(Self::tool(
-                        Icon::Rename,
-                        t!("menu.rename"),
-                        cx,
-                        |s, w, c| s.start(Mode::Rename, w, c),
-                    ))
-                    .child(Self::tool(
-                        Icon::Subfolders,
-                        t!("vf.move"),
-                        cx,
-                        |s, w, c| s.start(Mode::Move, w, c),
-                    ))
-                    .child(Self::tool(Icon::Trash, t!("vf.del"), cx, |s, w, c| {
-                        s.start(Mode::Delete, w, c);
-                    }));
+            if self.is_video() {
+                actions = actions.child(Self::tool(Icon::Clock, t!("vf.ranges"), cx, |s, w, c| {
+                    s.start(Mode::Ranges, w, c);
+                }));
             }
+        } else if self.editable(cx) {
+            actions = actions
+                .child(Self::tool(
+                    Icon::Rename,
+                    t!("menu.rename"),
+                    cx,
+                    |s, w, c| s.start(Mode::Rename, w, c),
+                ))
+                .child(Self::tool(
+                    Icon::Subfolders,
+                    t!("vf.move"),
+                    cx,
+                    |s, w, c| s.start(Mode::Move, w, c),
+                ))
+                .child(Self::tool(Icon::Trash, t!("vf.del"), cx, |s, w, c| {
+                    s.start(Mode::Delete, w, c);
+                }));
         }
-        row
+        actions
     }
 
     fn targets(&self, cx: &Context<Self>) -> AnyElement {
@@ -210,6 +286,7 @@ impl Panel {
         let mode = self.mode?;
         let label = match mode {
             Mode::Browse | Mode::New | Mode::Rename | Mode::Alias => return None,
+            Mode::Ranges => t!("vf.range_hint"),
             Mode::Relink => t!("vf.full"),
             Mode::Move => t!("vf.choose"),
             Mode::Delete => t!("vf.delete_note"),

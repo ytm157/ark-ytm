@@ -349,8 +349,20 @@ impl Render for Explorer {
         let (window_id, view) = (window.window_handle().window_id(), cx.entity_id());
         self.media
             .update(cx, |m, cx| m.drawing(window_id, view, cx));
-        if let Some(location) = &self.virtual_folder {
-            return self.render_virtual_folder(location, window, cx);
+        if self.virtual_folder.is_some() {
+            self.measured.screen = (window.viewport_size(), window.scale_factor());
+            self.push_preview_props(cx);
+            self.sync_video(window, cx);
+            let overlay = self
+                .preview
+                .update(cx, |p, c| p.render_quick_look(window, c));
+            if let Some(location) = &self.virtual_folder {
+                return div()
+                    .size_full()
+                    .child(self.render_virtual_folder(location, window, cx))
+                    .children(overlay)
+                    .into_any_element();
+            }
         }
         self.before_render(window, cx);
         let searching = self.search_box_state(window, cx) == layout::SearchBox::Typing;
