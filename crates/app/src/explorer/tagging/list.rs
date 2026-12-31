@@ -208,7 +208,7 @@ impl Explorer {
 
     /// Whether the corner with the pile is drawn.
     pub(crate) fn tag_corner_shown(&self, cx: &App) -> bool {
-        self.failed.is_none() && crate::tags::on(cx)
+        (self.virtual_folder.is_some() || self.failed.is_none()) && crate::tags::on(cx)
     }
 
     /// Before each render: the list goes once the keyboard went elsewhere or its corner is gone.
@@ -658,7 +658,7 @@ impl Explorer {
     /// The folder what is counted is in, as the list of tagged items keys it; `None` for
     /// everything (This PC, a search of all of it).
     pub(super) fn tag_folder(&self) -> Option<String> {
-        if self.search.global {
+        if self.search.global || self.virtual_folder.is_some() {
             return None;
         }
         self.current_path().map(arke_core::path::key)
@@ -1345,14 +1345,14 @@ fn tag_row(ix: usize, tag: &Tag, count: usize, (current, pinned): (bool, bool)) 
 
 /// How an item a tag is dragged over looks: outlined, so the tags and the text it has stay as
 /// they are.
-pub(in crate::explorer) fn tag_over(s: StyleRefinement) -> StyleRefinement {
+pub(crate) fn tag_over(s: StyleRefinement) -> StyleRefinement {
     s.bg(theme::wash()).border_color(theme::signal())
 }
 
 /// A tag dragged out of the list, onto an item.
 #[derive(Clone)]
-pub(in crate::explorer) struct TagDrag {
-    pub(in crate::explorer) id: TagId,
+pub(crate) struct TagDrag {
+    pub(crate) id: TagId,
     name: SharedString,
     color: TagColor,
 }
@@ -1389,7 +1389,7 @@ impl Render for TagPreview {
 
 impl Explorer {
     /// Puts `tag` on `paths`; the notice offers it back.
-    pub(super) fn put_tag(&mut self, tag: TagId, paths: &[PathBuf], cx: &mut Context<Self>) {
+    pub(crate) fn put_tag(&mut self, tag: TagId, paths: &[PathBuf], cx: &mut Context<Self>) {
         let name = names_of(crate::tags::tags(cx).iter().filter(|t| t.id == tag));
         let undo = TagStore::global(cx).update(cx, |store, cx| store.set(paths, tag, true, cx));
         if let Some(undo) = undo {

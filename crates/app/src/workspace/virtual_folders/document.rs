@@ -91,6 +91,7 @@ pub(super) fn decode(file: &Path, bytes: &[u8]) -> io::Result<Catalog> {
     let root = file.parent().ok_or_else(invalid)?;
     if version != 1
         || !data.registered.is_empty()
+        || !data.pins.is_empty()
         || !data.folders.contains_key(&ROOT)
         || data.folders.iter().any(|(&id, f)| {
             id == 0

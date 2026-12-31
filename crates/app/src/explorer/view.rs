@@ -330,7 +330,17 @@ impl Explorer {
                     .shadow(theme::elev_2())
                     .children(super::backdrop::layer(window, cx))
                     .children((self.pane.split && self.pane.active).then(active_tint))
-                    .child(location.panel.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .flex_1()
+                            .child(location.panel.clone()),
+                    )
+                    .children(self.render_status_row(window, cx))
+                    .children(self.render_carried_tag(window, cx))
+                    .children(self.render_toast_stack(cx))
                     .children((self.pane.split && self.pane.active).then(active_outline)),
             )
             .into_any_element()
@@ -351,6 +361,11 @@ impl Render for Explorer {
             .update(cx, |m, cx| m.drawing(window_id, view, cx));
         if self.virtual_folder.is_some() {
             self.measured.screen = (window.viewport_size(), window.scale_factor());
+            self.follow_tag_drag(cx);
+            self.sync_tags(window, cx);
+            self.sync_menu_tags(window, cx);
+            self.track_notice_exit(cx);
+            self.schedule_notice_dismiss(cx);
             self.push_preview_props(cx);
             self.sync_video(window, cx);
             let overlay = self
@@ -360,6 +375,7 @@ impl Render for Explorer {
                 return div()
                     .size_full()
                     .child(self.render_virtual_folder(location, window, cx))
+                    .children(self.render_context_menu(cx))
                     .children(overlay)
                     .into_any_element();
             }

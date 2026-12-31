@@ -204,7 +204,16 @@ impl SectionRuns {
         // The Shelf and the Recycle Bin have the bottom row (`foot.rs`), unless they were moved
         // among the sections.
         let order = crate::layout::sections(s);
-        let shown = |item: &Item| !crate::layout::is_hidden(*item, s);
+        // The virtual tree follows This PC even with the drives hidden. Respect the
+        // empty-sidebar layout when every section is hidden and tabs are on top.
+        let show_tree = !horizontal
+            || crate::layout::Region::Sidebar
+                .items()
+                .iter()
+                .any(|item| *item != Item::Tabs && !crate::layout::is_hidden(*item, s));
+        let shown = |item: &Item| {
+            (*item == Item::ThisPc && show_tree) || !crate::layout::is_hidden(*item, s)
+        };
         let tabs_at = if horizontal {
             None
         } else {
@@ -383,30 +392,42 @@ impl Sidebar {
                     }
                 }
                 Item::ThisPc => {
-                    // Hidden (#323): no row of the current folder to scroll to.
-                    if this_pc_hidden {
-                        if editing {
-                            items.push(hidden_section_row(Item::ThisPc));
-                        }
-                        continue;
-                    }
                     if rule {
                         items.push(section_rule(section_id(SidebarSection::ThisPc).0));
                     }
-                    items.push(
-                        self.section_header(
-                            SidebarSection::ThisPc,
-                            this_pc_collapsed,
-                            Vec::new(),
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
-                    if !this_pc_collapsed {
-                        let start = items.len();
-                        self.render_this_pc(places, current, network_hidden, &mut items, cx);
-                        self.drop_in(SidebarSection::ThisPc, &mut items, start);
+                    if !this_pc_hidden {
+                        items.push(
+                            self.section_header(
+                                SidebarSection::ThisPc,
+                                this_pc_collapsed,
+                                Vec::new(),
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                        if !this_pc_collapsed {
+                            let start = items.len();
+                            self.render_this_pc(places, current, network_hidden, &mut items, cx);
+                            self.drop_in(SidebarSection::ThisPc, &mut items, start);
+                        }
+                    } else if editing {
+                        items.push(hidden_section_row(Item::ThisPc));
                     }
+                    let here = self
+                        .props
+                        .view
+                        .as_ref()
+                        .filter(|_| !self.props.page_shown())
+                        .and_then(|view| {
+                            view.read(cx)
+                                .virtual_folder
+                                .as_ref()
+                                .map(|v| (v.source.clone(), v.id))
+                        });
+                    items.push(
+                        self.virtual_folders
+                            .update(cx, |tree, cx| tree.render(here.as_ref(), cx)),
+                    );
                 }
                 Item::Network => {
                     // Hidden (#387): no heading, rows or add button.

@@ -125,13 +125,45 @@ impl Explorer {
         room: bool,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let ItemTags { tags, holds, .. } = decor.tags();
+        Self::item_tag_marks(decor.tags(), room, cx.weak_entity(), cx)
+    }
+
+    pub(crate) fn reference_marks(
+        view: &gpui::Entity<Self>,
+        path: &std::path::Path,
+        entry: &arke_core::Entry,
+        cx: &gpui::App,
+    ) -> (Option<Div>, Option<f32>) {
+        let Some(parent) = path.parent() else {
+            return (None, None);
+        };
+        let Some(item) = view
+            .read(cx)
+            .tag_marks(parent, std::iter::once(entry), cx)
+            .pop()
+        else {
+            return (None, None);
+        };
+        (
+            Self::item_tag_marks(&item, false, view.downgrade(), cx),
+            item.shows,
+        )
+    }
+
+    fn item_tag_marks(
+        item: &ItemTags,
+        room: bool,
+        owner: gpui::WeakEntity<Self>,
+        cx: &gpui::App,
+    ) -> Option<Div> {
+        let ItemTags { tags, holds, .. } = item;
         if tags.is_empty() && holds.is_none() {
             return None;
         }
         let names = SettingsStore::try_global(cx).is_some_and(|s| s.read(cx).settings.tag_names);
         let marks = tags.iter().take(SHOWN).enumerate().map(|(nth, tag)| {
             let id = tag.id;
+            let owner = owner.clone();
             let mark = if names {
                 named(&tag.name, tag.color).into_any_element()
             } else {
@@ -147,9 +179,9 @@ impl Explorer {
                 .debug_selector(move || format!("tag-mark-{nth}"))
                 .flex_none()
                 .child(mark)
-                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                    this.point_at_tag(id, *over, cx);
-                }))
+                .on_hover(move |over: &bool, _, cx| {
+                    let _ = owner.update(cx, |this, cx| this.point_at_tag(id, *over, cx));
+                })
         });
         let left = tags.len().saturating_sub(SHOWN);
         Some(

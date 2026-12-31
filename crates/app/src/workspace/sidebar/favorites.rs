@@ -240,10 +240,10 @@ impl Sidebar {
             && cx.has_active_drag()
             && self.favorite_drag.is_tile_now()
             && self.favorite_drag.started_on_tile();
-        // Nothing to head (no tile, no row, nothing dragged to the list): no heading, and no
-        // placeholder text. "Add to favorites" makes it appear.
-        let listed = !pinned.is_empty() || !groups.is_empty();
-        let heading = !list_hidden && (!favorites.is_empty() || listed || tile_dragged);
+        // Keep a drop target available even when the first favorite is a virtual folder.
+        let virtual_rows = crate::workspace::virtual_folders::favorite_rows(&self.workspace, cx);
+        let listed = !pinned.is_empty() || !groups.is_empty() || !virtual_rows.is_empty();
+        let heading = !list_hidden && (!favorites.is_empty() || listed || cx.has_active_drag());
         // Collapsed to its heading: the tiles and the list under it are not drawn.
         let folded = heading && collapsed;
         // The current folder is a favorite on show: its own row or tile is the selected one (#424).
@@ -337,6 +337,7 @@ impl Sidebar {
         if !list_hidden {
             // Each row stays its own item of the scrolling list, so one cut off at its bottom is
             // dimmed alone; a group is one item.
+            out.extend(virtual_rows);
             out.extend(self.list_rows(&pinned[..ungrouped], 0, None, current, cx));
             let at = offset + out.len();
             out.extend(self.render_groups(groups, &pinned, current, at, cx));

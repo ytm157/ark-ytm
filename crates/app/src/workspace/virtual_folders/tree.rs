@@ -12,6 +12,8 @@ pub(in crate::workspace) struct Tree {
     store: Entity<Store>,
     expanded: bool,
     folded: HashSet<Id>,
+    expanded_files: HashSet<String>,
+    folded_children: HashMap<String, HashSet<Id>>,
     menu: Option<(Id, gpui::Point<gpui::Pixels>)>,
     focus: FocusHandle,
     editing: Option<(Id, inline::Inline)>,
@@ -97,6 +99,8 @@ impl Tree {
                 store,
                 expanded: true,
                 folded: HashSet::new(),
+                expanded_files: HashSet::new(),
+                folded_children: HashMap::new(),
                 menu: None,
                 focus: cx.focus_handle(),
                 editing: None,
@@ -166,6 +170,7 @@ impl Tree {
             .child(
                 div()
                     .id("vf-heading")
+                    .debug_selector(|| "vf-heading".to_owned())
                     .group("vf-heading")
                     .flex_1()
                     .min_w_0()
@@ -182,15 +187,24 @@ impl Tree {
                     ))
                     .child(
                         div()
+                            .id("vf-toggle")
+                            .debug_selector(|| "vf-toggle".to_owned())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.expanded = !s.expanded;
+                                if s.expanded {
+                                    s.store.update(cx, Store::search_documents);
+                                }
+                                cx.notify();
+                            }))
                             .when(self.expanded, |d| {
                                 d.invisible()
                                     .group_hover("vf-heading", gpui::Styled::visible)
                             })
                             .child(chevron(self.expanded)),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.expanded = !this.expanded;
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.open(None, Mode::Browse, w, cx);
                     })),
             )
             .when(self.store.read(cx).ready(), |d| {
@@ -206,13 +220,9 @@ impl Tree {
             })
     }
 
-    #[expect(
-        clippy::option_option,
-        reason = "outside the sidebar, its root, or one of its nodes"
-    )]
     pub(in crate::workspace) fn render(
         &self,
-        here: Option<Option<Id>>,
+        here: Option<&(Option<PathBuf>, Option<Id>)>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let mut tree = div()
@@ -222,9 +232,10 @@ impl Tree {
             .px(theme::s_8())
             .text_size(theme::fs_14())
             .text_color(theme::text())
-            .child(self.heading(here == Some(None), cx));
+            .child(self.heading(here.is_some_and(|v| v.1.is_none()), cx));
         let data = &self.store.read(cx).data;
-        if self.expanded && !data.folders.is_empty() {
+        let documents = self.store.read(cx).documents();
+        if self.expanded && (!data.folders.is_empty() || !documents.is_empty()) {
             let mut rows = div()
                 .id("vf-tree")
                 .max_h(theme::scaled_px(198.))
@@ -248,7 +259,8 @@ impl Tree {
                                 cx.notify();
                             }))
                     });
-                let active = here == Some(Some(id));
+                let pin = Pin::new(None, id, folder.name.clone());
+                let active = here.is_some_and(|v| pin.matches(v.0.as_deref(), v.1));
                 rows = rows.child(
                     div()
                         .id(("vf-node", id))
@@ -292,8 +304,35 @@ impl Tree {
                                 cx.notify();
                             }),
                         )
+                        .map(|d| pin.drag(d))
                         .drop_target(drop_place(id, &self.workspace, self.store.clone())),
                 );
+            }
+            for (ix, file) in documents.into_iter().enumerate() {
+                let key = arke_core::path::key(&file);
+                let expanded = self.expanded_files.contains(&key);
+                let outline = self.store.read(cx).library.outlines.get(&key);
+                let root = Pin::file(file.clone());
+                let has_children = outline.is_none_or(|data| data.folders.len() > 1);
+                rows = rows.child(self.document_row(ix, root, 0, has_children, expanded, here, cx));
+                if expanded && let Some(data) = outline {
+                    let parents: HashSet<_> =
+                        data.folders.values().filter_map(|f| f.parent).collect();
+                    let none = HashSet::new();
+                    let folded = self.folded_children.get(&key).unwrap_or(&none);
+                    for (id, depth) in data.tree(folded).into_iter().skip(1) {
+                        let pin = Pin::new(Some(file.clone()), id, data.folders[&id].name.clone());
+                        rows = rows.child(self.document_row(
+                            ix,
+                            pin,
+                            depth,
+                            parents.contains(&id),
+                            !folded.contains(&id),
+                            here,
+                            cx,
+                        ));
+                    }
+                }
             }
             tree = tree.child(rows).when(self.invalid, |d| {
                 d.child(
@@ -305,6 +344,94 @@ impl Tree {
             });
         }
         tree.children(self.node_menu(cx)).into_any_element()
+    }
+
+    fn document_row(
+        &self,
+        ix: usize,
+        pin: Pin,
+        depth: usize,
+        expandable: bool,
+        expanded: bool,
+        here: Option<&(Option<PathBuf>, Option<Id>)>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(file) = pin.source.clone() else {
+            return div().into_any_element();
+        };
+        let id = pin.id;
+        let active = here.is_some_and(|v| pin.matches(v.0.as_deref(), v.1));
+        let tip = file.display().to_string();
+        let parent = file
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let fold = div()
+            .id(SharedString::from(format!("vf-file-fold-{ix}-{id}")))
+            .debug_selector(move || format!("vf-file-fold-{ix}-{id}"))
+            .w(theme::s_16())
+            .flex_none()
+            .flex()
+            .items_center()
+            .when(expandable, |d| {
+                d.child(chevron(expanded))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        let key = arke_core::path::key(&file);
+                        if id == document::ROOT {
+                            if !s.expanded_files.remove(&key) {
+                                s.expanded_files.insert(key);
+                                Store::expand_document(file.clone(), cx);
+                            }
+                        } else {
+                            let folded = s.folded_children.entry(key).or_default();
+                            if !folded.remove(&id) {
+                                folded.insert(id);
+                            }
+                        }
+                        cx.notify();
+                    }))
+            });
+        let open = pin.clone();
+        div()
+            .id(SharedString::from(format!("vf-file-{ix}-{id}")))
+            .debug_selector(move || format!("vf-file-{ix}-{id}"))
+            .h(theme::h_row_side())
+            .rounded(theme::r_8())
+            .pl(theme::scaled_px(4. + depth.min(8) as f32 * 16.))
+            .pr(theme::s_8())
+            .flex()
+            .items_center()
+            .gap(theme::s_4())
+            .cursor_pointer()
+            .when(active, |d| d.bg(theme::selection()))
+            .when(!active, |d| d.hover(|s| s.bg(theme::wash())))
+            .child(fold)
+            .child(virtual_icon())
+            .child(
+                div()
+                    .min_w_0()
+                    .pl(theme::s_4())
+                    .truncate()
+                    .child(pin.name.clone()),
+            )
+            .when(depth == 0, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme::fs_12())
+                        .text_color(theme::text_subtle())
+                        .child(parent),
+                )
+            })
+            .on_click(cx.listener(move |s, _, w, cx| {
+                let _ = s.workspace.update(cx, |ws, cx| open.open(ws, w, cx));
+            }))
+            .map(|d| pin.drag(d))
+            .tooltip(crate::workspace::tooltip(tip))
+            .into_any_element()
     }
 
     fn node_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {

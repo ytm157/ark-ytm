@@ -672,13 +672,7 @@ impl Explorer {
                         ToolbarKeys::press(&this, |pane| &pane.toolbar, event, window, cx);
                     })
             })
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(theme::s_4())
-            .h(theme::h_ctx())
-            .pl(theme::s_8())
-            .pr(theme::s_12())
+            .map(pane_row)
             .child(up)
             .child(
                 div()
@@ -1046,4 +1040,15 @@ pub(super) fn text_width(
             None,
         )
         .width
+}
+
+/// Keep the path and action controls aligned across both kinds of pane.
+pub(crate) fn pane_row<T: gpui::Styled>(row: T) -> T {
+    row.flex()
+        .flex_none()
+        .items_center()
+        .gap(theme::s_4())
+        .h(theme::h_ctx())
+        .pl(theme::s_8())
+        .pr(theme::s_12())
 }

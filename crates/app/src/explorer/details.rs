@@ -212,7 +212,19 @@ impl Explorer {
         Some(layout::columns(room, name, &others))
     }
 
-    /// Width of `col` as laid out now (Name's follows the pane until the user sizes it).
+    /// A reference list fills the same pane with its own set of columns.
+    pub(crate) fn reference_name_width(&self, window: &Window, others: &[Pixels]) -> Pixels {
+        let paper = (window.viewport_size().width - theme::sidebar_width() - self.pane.reserve)
+            * self.pane.share;
+        layout::columns(
+            paper - layout::list_chrome(),
+            crate::prefs::user_width(Col::Name),
+            others,
+        )
+        .name
+    }
+
+    /// Width of the column as laid out now (Name's follows the pane until the user sizes it).
     pub(super) fn column_width(&self, col: Col) -> Pixels {
         match (col, self.measured.cols) {
             (Col::Name, Some(cols)) => cols.name,
@@ -277,20 +289,7 @@ impl Explorer {
     pub(super) fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // The columns, laid out like the rows below (same padding and gaps). What's right of them
         // is blank, like the list.
-        let row = div()
-            .flex()
-            .flex_none()
-            .h_full()
-            .items_center()
-            .pl(layout::row_pad_l())
-            .pr(layout::row_pad_r())
-            .gap(layout::col_gap())
-            // Thin line between header and list to give the columns structure. It belongs to the
-            // row, so it scrolls with the columns like the rows' own washes do; the minimum width
-            // keeps it running to the pane's right edge while everything fits.
-            .border_b_1()
-            .border_color(theme::line())
-            .min_w(self.measured.pane_width);
+        let row = details_header().min_w(self.measured.pane_width);
         let row = if self.search.mode {
             let location = if self.shows_shelf() {
                 t!("recycle.col_from")
@@ -359,8 +358,6 @@ impl Explorer {
             .pl(theme::list_inset())
             .mr(theme::s_8())
             .overflow_hidden()
-            .text_size(theme::fs_12())
-            .text_color(theme::text_muted())
             // Moved with the list when it scrolls sideways (see `SideScroll`).
             .child(SideScroll {
                 child: row.into_any_element(),
@@ -916,8 +913,27 @@ impl DateTexts {
     }
 }
 
+/// Shared by disk folders and reference lists, including the type scale and divider.
+pub(crate) fn details_header() -> gpui::Div {
+    div()
+            .flex()
+            .flex_none()
+            .h(theme::h_header())
+            .items_center()
+            .pl(layout::row_pad_l())
+            .pr(layout::row_pad_r())
+            .gap(layout::col_gap())
+            // Thin line between header and list to give the columns structure. It belongs to the
+            // row, so it scrolls with the columns like the rows' own washes do; the minimum width
+            // keeps it running to the pane's right edge while everything fits.
+            .border_b_1()
+            .border_color(theme::line())
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
+}
+
 /// Small muted text in a column `width` wide.
-fn text_cell(col: Col, width: Pixels, text: impl Into<SharedString>) -> AnyElement {
+pub(crate) fn text_cell(col: Col, width: Pixels, text: impl Into<SharedString>) -> AnyElement {
     text_div(col, width, text).into_any_element()
 }
 

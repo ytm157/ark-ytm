@@ -41,6 +41,9 @@ impl Explorer {
     /// "1 selected · 12 B". `None` where no list is shown for it to count (a folder that failed to
     /// open, an empty disc).
     fn status_texts(&self, cx: &App) -> Option<(String, Option<String>)> {
+        if let Some(location) = &self.virtual_folder {
+            return Some(location.panel.read(cx).status_texts(cx));
+        }
         let blank_disc =
             self.blank_disc.is_some() && self.view().is_none_or(|entries| entries.is_empty());
         if self.failed.is_some() || blank_disc {
@@ -148,13 +151,13 @@ impl Explorer {
                     .into_any_element(),
             );
         }
-        if self.failed.is_some() {
+        if self.failed.is_some() && self.virtual_folder.is_none() {
             return None;
         }
         let (info, selection) = texts.unwrap_or_default();
         let corner = self.render_tag_corner(window, cx);
         // A click on the count shows or hides the folder's size; the tooltip says so.
-        let toggle = self.status_total_available().then(|| {
+        let toggle = (self.virtual_folder.is_none() && self.status_total_available()).then(|| {
             (
                 cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_status_total(cx)),
                 if self.status_total_shown() {
@@ -225,7 +228,7 @@ impl Explorer {
                                 .child(selection),
                         )
                         // Selected folders with no size: worked out on a click (#991).
-                        .when(self.offers_selected_sizes(), |d| {
+                        .when(self.virtual_folder.is_none() && self.offers_selected_sizes(), |d| {
                             d.child(
                                 div()
                                     .id("status-row-calculate")
@@ -254,7 +257,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let corner = self.render_tag_corner(window, cx)?;
-        let beside = self.corner_beside(cx);
+        let beside = self.virtual_folder.is_none() && self.corner_beside(cx);
         let me = cx.weak_entity();
         Some(
             div()
@@ -286,7 +289,7 @@ impl Explorer {
                 .child(
                     gpui::canvas(
                         move |_, window, cx| {
-                            let now = me.upgrade().map(|me| me.read(cx).corner_beside(cx));
+                            let now = me.upgrade().map(|me| me.read(cx).virtual_folder.is_none() && me.read(cx).corner_beside(cx));
                             if now.is_some_and(|now| now != beside) {
                                 crate::redraw::after_this_frame(window);
                             }

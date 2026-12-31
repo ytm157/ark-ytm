@@ -475,6 +475,33 @@ impl Explorer {
 
 /// Tags on and off, where the list of them is: in the status row's menu.
 impl Explorer {
+    /// A reference may only offer tag commands, never the shell menu's file operations.
+    pub(crate) fn open_reference_tags(
+        &mut self,
+        targets: Vec<(PathBuf, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut entries = Vec::new();
+        let tags = add_tags_row(&mut entries, &targets, cx);
+        if entries.is_empty() {
+            return;
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.release_shell_menu();
+        let mut menu = ContextMenu::new(
+            window.mouse_position(),
+            entries,
+            focus,
+            targets,
+            Some(&**cx),
+        );
+        menu.tags = tags;
+        self.show_menu(menu, window, cx);
+        self.click_submenu(0, 0, cx);
+    }
+
     /// Right-click on the status row.
     pub(in crate::explorer) fn open_status_menu(
         &mut self,

@@ -17,7 +17,6 @@ impl Panel {
         let id = format!("vf-button-{label}");
         IconButton::new(SharedString::from(id.clone()), icon, label.clone())
             .selector(id)
-            .size(IconButtonSize::Compact)
             .into_div()
             .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| action(this, w, cx)))
             .tooltip_below(label)
@@ -52,14 +51,17 @@ impl Panel {
             chain.push((id, folder.name.clone()));
             next = folder.parent;
         }
+        let (fill, line) = crate::components::search_field(false, false);
         let mut bar = div()
             .flex()
             .flex_1()
-            .min_w_0()
+            .min_w(theme::scaled_px(90.))
             .items_center()
             .overflow_hidden()
             .h(theme::h_ctl())
-            .bg(theme::wash())
+            .bg(fill)
+            .border_1()
+            .border_color(line)
             .rounded(theme::r_8())
             .px(theme::s_4())
             .when(self.root(cx).is_none(), |d| {
@@ -88,13 +90,7 @@ impl Panel {
     }
 
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> Div {
-        let row = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(theme::s_4())
-            .px(theme::s_8())
-            .py(theme::s_8())
+        let row = crate::explorer::pane_row(div())
             .child(Self::tool(Icon::ArrowLeft, t!("nav.back"), cx, Self::back))
             .when(self.forward, |d| {
                 d.child(Self::tool(
@@ -111,8 +107,7 @@ impl Panel {
                 t!("nav.refresh"),
                 cx,
                 |s, _, cx| {
-                    s.scan_files(cx);
-                    cx.notify();
+                    s.refresh(cx);
                 },
             ));
         if self.mode != Some(Mode::Browse) {
@@ -128,39 +123,54 @@ impl Panel {
             .child(Self::tool(Icon::FolderPlus, t!("vf.sub"), cx, |s, w, c| {
                 s.start(Mode::New, w, c);
             }))
-            .child(div().flex_1())
+            .child(crate::explorer::vertical_divider())
             .child(Self::tool(
                 Icon::Sort,
                 t!("settings.sort_by"),
                 cx,
                 Self::sort_menu,
             ));
-        for (layout, icon, label) in [
-            (Layout::Details, Icon::ViewList, t!("ctx.view_details")),
-            (Layout::List, Icon::ViewFlow, t!("ctx.view_list")),
-            (Layout::Icons, Icon::ViewGrid, t!("ctx.view_icons")),
+        for (layout, id, icon, label) in [
+            (
+                Layout::Details,
+                "vf-details",
+                Icon::ViewList,
+                t!("ctx.view_details"),
+            ),
+            (Layout::List, "vf-list", Icon::ViewFlow, t!("ctx.view_list")),
+            (
+                Layout::Icons,
+                "vf-icons",
+                Icon::ViewGrid,
+                t!("ctx.view_icons"),
+            ),
         ] {
             actions = actions.child(
                 div()
                     .flex_none()
-                    .rounded(theme::r_4())
-                    .when(self.layout == layout, |d| d.bg(theme::signal_wash()))
-                    .child(Self::tool(icon, label, cx, move |s, _, cx| {
-                        s.view(layout, cx);
-                    })),
+                    .debug_selector(|| format!("vf-button-{label}"))
+                    .child(crate::explorer::view_segment(
+                        id,
+                        icon,
+                        self.layout == layout,
+                        label.clone(),
+                        cx.listener(move |s, _, _, cx| s.view(layout, cx)),
+                    )),
             );
         }
         let split = self
             .workspace
             .upgrade()
-            .is_some_and(|ws| ws.read(cx).tabs[ws.read(cx).active].is_split());
+            .is_some_and(|ws| ws.read(cx).shown().is_two());
         actions = actions
-            .child(Self::tool(
-                Icon::Preview,
-                t!("settings.preview"),
-                cx,
-                Self::preview,
-            ))
+            .when(self.active.is_some() && self.selected.is_some(), |d| {
+                d.child(Self::tool(
+                    Icon::Preview,
+                    t!("settings.preview"),
+                    cx,
+                    Self::preview,
+                ))
+            })
             .child(Self::tool(
                 Icon::Split,
                 if split {
@@ -171,12 +181,7 @@ impl Panel {
                 cx,
                 Self::split,
             ));
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .child(row)
-            .child(actions)
+        row.child(actions)
     }
 
     fn selection_tools(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
@@ -185,10 +190,9 @@ impl Panel {
             .flex()
             .items_center()
             .gap(theme::s_4())
-            .px(theme::s_8())
-            .pb(theme::s_4())
+            .min_w_0()
             .overflow_x_scroll();
-        if self.selected.is_some() {
+        if self.active.is_some() && self.selected.is_some() {
             actions = actions
                 .child(Self::tool(Icon::Cut, t!("sel.cut"), cx, |s, _, c| {
                     s.copy(true, c);
@@ -217,6 +221,9 @@ impl Panel {
                 .child(Self::tool(Icon::Link, t!("vf.relocate"), cx, |s, w, c| {
                     s.start(Mode::Relink, w, c);
                 }));
+            if crate::tags::on(cx) {
+                actions = actions.child(Self::tool(Icon::Tag, t!("tag.list"), cx, Self::tag_menu));
+            }
             if self.is_video() {
                 actions = actions.child(Self::tool(Icon::Clock, t!("vf.ranges"), cx, |s, w, c| {
                     s.start(Mode::Ranges, w, c);

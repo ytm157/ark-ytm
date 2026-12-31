@@ -944,7 +944,18 @@ const DROPS: &[(&str, usize, usize, &str)] = &[
         0,
         "a tab on the half of the window that splits",
     ),
-    ("workspace/pindrop.rs", 1, 0, "a tab on the favorites"),
+    (
+        "workspace/pindrop.rs",
+        2,
+        0,
+        "a tab or virtual folder on the favorites",
+    ),
+    (
+        "workspace/virtual_folders/listing.rs",
+        1,
+        0,
+        "a tag on a reference",
+    ),
     (
         "workspace/rail.rs",
         0,

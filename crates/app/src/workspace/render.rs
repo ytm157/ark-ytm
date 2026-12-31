@@ -249,6 +249,12 @@ impl Render for Workspace {
                 this.page_key(window, cx, |e, window, cx| e.focus_path_bar(a, window, cx));
             }))
             .on_action(cx.listener(|this, a: &crate::explorer::GoUp, window, cx| {
+                let panel = this.active_view().read(cx).virtual_folder.as_ref()
+                    .map(|v| v.panel.clone());
+                if let Some(panel) = panel {
+                    panel.update(cx, |p, cx| p.up(window, cx));
+                    return;
+                }
                 // Nothing is above Home (#878); its Up button is disabled too.
                 if this.home_open() {
                     return;

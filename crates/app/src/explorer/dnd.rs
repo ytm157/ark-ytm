@@ -259,7 +259,7 @@ fn folders_or_programs(items: &[(PathBuf, bool)]) -> (Folders, Arc<Vec<PathBuf>>
         let runs = path
             .file_name()
             .is_some_and(|name| runs_dropped_files(&name.to_string_lossy()));
-        if !runs || in_archive(path) {
+        if (!runs && !crate::workspace::virtual_folders::is_file(path)) || in_archive(path) {
             return (Folders::NotAll, Arc::default());
         }
         programs.push(path.clone());

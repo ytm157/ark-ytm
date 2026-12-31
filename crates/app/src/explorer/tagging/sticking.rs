@@ -34,7 +34,7 @@ pub(super) struct Stroke {
 }
 
 /// The tag the pointer carries.
-pub(in crate::explorer) fn carried(cx: &App) -> Option<Tag> {
+pub(crate) fn carried(cx: &App) -> Option<Tag> {
     let id = TagStore::try_global(cx)?.read(cx).sticking()?.tag;
     crate::tags::tags(cx).into_iter().find(|tag| tag.id == id)
 }
@@ -60,7 +60,7 @@ impl Explorer {
 
     /// Lets go of the tag carried; the notice says how many items were changed, and undoes it.
     /// `false` when none was.
-    pub(in crate::explorer) fn stop_sticking(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn stop_sticking(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(tag) = carried(cx) else {
             return false;
         };
@@ -152,9 +152,13 @@ impl Explorer {
             let at = self.current_cursor().and_then(|ix| self.path_at(ix));
             paths.extend(at.map(|(path, _)| path));
         }
-        let on = !paths.iter().all(|path| Self::has_tag(path, tag.id, cx));
-        self.stick(&paths, on, cx);
+        self.stick_paths(&paths, tag.id, cx);
         true
+    }
+
+    pub(crate) fn stick_paths(&mut self, paths: &[PathBuf], tag: TagId, cx: &mut Context<Self>) {
+        let on = !paths.iter().all(|path| Self::has_tag(path, tag, cx));
+        self.stick(paths, on, cx);
     }
 
     fn stick(&mut self, paths: &[PathBuf], on: bool, cx: &mut Context<Self>) {
