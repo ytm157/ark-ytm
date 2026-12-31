@@ -1,6 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect x="12" y="12" width="232" height="232" rx="56" fill="#12304f"/>
-  <path d="M42 77q0-13 13-13h53l21 22h73q12 0 12 12v78q0 16-16 16H58q-16 0-16-16Z" fill="#3ad7bb"/>
-  <path d="M42 117q0-12 12-12h148q12 0 12 12v59q0 16-16 16H58q-16 0-16-16Z" fill="#f4fbfa"/>
-  <path d="M81 123h23l24 25 24-25h23l-37 39v17h-20v-17Z" fill="#106a78"/>
+  <defs>
+    <linearGradient id="ribbon" x1=".4" y1="0" x2=".6" y2="1">
+      <stop stop-color="#ffc842"/><stop offset=".52" stop-color="#ff8226"/><stop offset="1" stop-color="#ff4621"/>
+    </linearGradient>
+    <linearGradient id="turn" x1=".32" y1=".09" x2=".75" y2=".95">
+      <stop stop-color="#a71937"/><stop offset=".48" stop-color="#eb2345"/><stop offset="1" stop-color="#ff5141"/>
+    </linearGradient>
+    <linearGradient id="tip" x1="0" y1=".8" x2=".9" y2=".4">
+      <stop stop-color="#ff3935"/><stop offset="1" stop-color="#ffac23"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#turn)" d="M104 38Q110 25 126 25H141Q152 25 160 39L244 209Q251 224 234 224H195Q183 224 177 211L101 53Z"/>
+  <path fill="url(#ribbon)" d="M14 207L97 42Q105 25 121 25H141Q152 25 160 39Q150 30 141 50L65 211Q59 224 46 224H25Q6 224 14 207Z"/>
+  <path fill="url(#tip)" d="M92 217L122 155Q126 147 131 155L160 217Q163 224 154 224H98Q89 224 92 217Z"/>
 </svg>
