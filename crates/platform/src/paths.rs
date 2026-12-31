@@ -132,19 +132,32 @@ pub const PORTABLE_DATA_DIR: &str = "data";
 /// a file Explorer shows without its extension).
 const PORTABLE_MARKERS: [&str; 2] = ["portable", "portable.txt"];
 
-/// The `data` folder next to `arke.exe` when this copy is portable, `None` otherwise. Found on
-/// the first call.
+/// An explicit portable copy takes precedence. Windows development builds also use portable
+/// isolation (including their own instance pipe), with data outside Cargo's cleanable output.
+#[cfg(all(windows, debug_assertions))]
+fn debug_data(exe: &Path) -> Option<PathBuf> {
+    let profile = exe.parent()?.file_name()?.to_str()?;
+    if !matches!(profile, "debug" | "dbg") {
+        return None;
+    }
+    Some(local_root()?.join("ark-ytm-debug").join(PORTABLE_DATA_DIR))
+}
+
+/// The data folder for an isolated copy, found on the first call.
 pub fn portable_dir() -> Option<&'static Path> {
     static PORTABLE: OnceLock<Option<PathBuf>> = OnceLock::new();
     PORTABLE
         .get_or_init(|| {
             let exe = std::env::current_exe().ok()?;
-            detect_portable(exe.parent()?)
+            let portable = detect_portable(exe.parent()?);
+            #[cfg(all(windows, debug_assertions))]
+            let portable = portable.or_else(|| debug_data(&exe));
+            portable
         })
         .as_deref()
 }
 
-/// Whether this copy of Arke keeps its files next to its exe.
+/// Whether this copy uses an isolated profile and skips system registration.
 pub fn is_portable() -> bool {
     portable_dir().is_some()
 }
@@ -287,6 +300,18 @@ pub fn remote_cache_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, debug_assertions))]
+    #[test]
+    fn debug_profile_is_outside_the_build_tree() {
+        let expected = local_root().map(|p| p.join("ark-ytm-debug").join("data"));
+        for profile in ["debug", "dbg"] {
+            let exe = Path::new("target").join(profile).join("arke.exe");
+            assert_eq!(debug_data(&exe), expected);
+        }
+        assert_eq!(debug_data(Path::new("target/release/arke.exe")), None);
+        assert_eq!(debug_data(Path::new("target/debug/deps/test.exe")), None);
+    }
 
     /// The files sit under the right root, with the names other code and the uninstaller know.
     /// Nothing is written, and the assertions hold for any value of the variables, so no test

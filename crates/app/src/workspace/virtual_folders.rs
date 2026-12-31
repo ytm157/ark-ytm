@@ -110,6 +110,10 @@ pub(crate) struct Location {
 pub(crate) struct Panel {
     owner: WeakEntity<crate::explorer::Explorer>,
     sizes: HashMap<PathBuf, Option<u64>>,
+    waiting: HashMap<PathBuf, Option<std::time::SystemTime>>,
+    sizing: bool,
+    size_revision: u64,
+    outdated_seen: u64,
     walk: Option<crate::explorer::sizes::TotalWalk>,
     workspace: WeakEntity<Workspace>,
     store: Entity<Store>,
@@ -204,6 +208,10 @@ impl Panel {
             Self {
                 owner,
                 sizes: HashMap::new(),
+                waiting: HashMap::new(),
+                sizing: false,
+                size_revision: 0,
+                outdated_seen: 0,
                 walk: None,
                 workspace,
                 store,
@@ -296,8 +304,8 @@ impl Panel {
 
     fn scan_files(&mut self, cx: &mut Context<Self>) {
         self.scan += 1;
-        self.walk = None;
-        self.sizes.clear();
+        self.reset_sizes();
+        self.details.clear();
         let scan = self.scan;
         let file = self.source(cx);
         let paths: Vec<_> = self
@@ -307,7 +315,6 @@ impl Panel {
             .collect();
         self.scanned.clone_from(&paths);
         if paths.is_empty() {
-            self.details.clear();
             return;
         }
         let task = crate::ask::on_thread("vf-check", move || {
@@ -339,7 +346,6 @@ impl Panel {
                 let _ = this.update(cx, |this, cx| {
                     if this.scan == scan {
                         this.details = details;
-                        this.measure_folders(cx);
                         if crate::tags::on(cx)
                             && let Some(store) = crate::tags::TagStore::try_global(cx)
                         {
@@ -359,16 +365,52 @@ impl Panel {
         .detach();
     }
 
-    fn measure_folders(&mut self, cx: &mut Context<Self>) {
-        if !crate::explorer::sizes::enabled(cx) {
+    fn reset_sizes(&mut self) {
+        self.size_revision += 1;
+        self.walk = None;
+        self.waiting.clear();
+        self.sizes.clear();
+        self.sizing = false;
+    }
+
+    fn sync_sizes(&mut self, cx: &mut Context<Self>) {
+        let enabled = crate::explorer::sizes::enabled(cx) && !self.details.is_empty();
+        if !enabled {
+            if self.sizing {
+                self.reset_sizes();
+            }
             return;
         }
-        let paths: Vec<_> = self
-            .details
-            .iter()
-            .filter(|(_, entry)| entry.as_ref().is_some_and(arke_core::Entry::is_dir_like))
-            .map(|(path, _)| path.clone())
-            .collect();
+        let shared = crate::explorer::sizes::shared(cx);
+        let revision = shared.outdated_revision();
+        if self.sizing && self.outdated_seen == revision {
+            return;
+        }
+        self.outdated_seen = revision;
+        for (path, entry) in &self.details {
+            let Some(entry) = entry.as_ref().filter(|e| e.is_dir_like()) else {
+                continue;
+            };
+            if self.sizing {
+                // Keep the old number visible until a needed row is measured again.
+                if self.sizes.contains_key(path) && shared.outdated(path) {
+                    self.waiting.insert(path.clone(), entry.modified);
+                }
+            } else if let Some(bytes) = shared.reusable(path, entry.modified) {
+                self.sizes.insert(path.clone(), Some(bytes));
+            } else {
+                self.waiting.insert(path.clone(), entry.modified);
+            }
+        }
+        self.sizing = true;
+    }
+
+    /// The next frame after a batch finishes picks up the latest viewport and selection.
+    fn measure_folders(&mut self, mut paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.walk.is_some() || !self.sizing {
+            return;
+        }
+        paths.retain(|p| !arke_core::watches::held(p) && self.waiting.remove(p).is_some());
         if paths.is_empty() {
             return;
         }
@@ -377,7 +419,7 @@ impl Panel {
         };
         let fs = Arc::clone(&owner.read(cx).services.fs);
         let (tx, rx) = flume::unbounded();
-        let scan = self.scan;
+        let revision = self.size_revision;
         self.walk = Some(crate::explorer::sizes::TotalWalk::start_each(
             paths,
             fs,
@@ -389,7 +431,7 @@ impl Panel {
         cx.spawn(async move |this, cx| {
             while let Ok(item) = rx.recv_async().await {
                 let more = this.update(cx, |s, cx| {
-                    if s.scan != scan {
+                    if s.size_revision != revision {
                         return false;
                     }
                     s.sizes.extend(std::iter::once(item).chain(rx.try_iter()));
@@ -397,9 +439,15 @@ impl Panel {
                     true
                 });
                 if !matches!(more, Ok(true)) {
-                    break;
+                    return;
                 }
             }
+            let _ = this.update(cx, |s, cx| {
+                if s.size_revision == revision {
+                    s.walk = None;
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }

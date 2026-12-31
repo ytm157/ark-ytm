@@ -1,11 +1,13 @@
 """Build the Windows fork from the working tree, including local edits."""
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,12 +34,35 @@ def snapshot(dest):
             shutil.copy2(source, dest / path)
 
 
+def cargo_workspace():
+    # Ask in the original checkout, before creating the temporary branded snapshot.
+    # This honors both CARGO_TARGET_DIR and user/workspace Cargo configuration.
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"], cwd=ROOT,
+    )
+    workspace = json.loads(metadata)
+    packages = {p["name"] for p in workspace["packages"] if p["name"].startswith("arke-")}
+    return Path(workspace["target_directory"]).resolve(), packages
+
+
+def publish(candidate, exe):
+    # A just-verified Windows executable may still be mapped briefly after --version exits.
+    for attempt in range(21):
+        try:
+            candidate.replace(exe)
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) != 32 or attempt == 20:
+                raise
+            time.sleep(0.25)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--test", action="store_true", help="also run Windows identity tests")
     args = parser.parse_args()
-    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    target, packages = cargo_workspace()
     target.mkdir(exist_ok=True, parents=True)
     commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), ARK_YTM_BUILD_COPY="1",
@@ -72,8 +97,11 @@ def main():
         candidate = src / "ark-ytm.exe"
         (out / "arke.exe").replace(candidate)
         run(sys.executable, "tools/ark_ytm/check.py", str(candidate))
-        candidate.replace(exe)
-        print(exe)
+        publish(candidate, exe)
+    if not args.release:
+        from build_cache import trim
+        trim(target, packages)
+    print(exe)
 
 
 if __name__ == "__main__":

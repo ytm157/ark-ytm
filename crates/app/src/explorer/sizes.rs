@@ -275,8 +275,16 @@ impl SharedSizes {
         self.known.lock().get(key).copied()
     }
 
+    pub(crate) fn outdated_revision(&self) -> u64 {
+        self.outdated_rev.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn outdated(&self, path: &Path) -> bool {
+        self.get(path).is_some_and(|k| k.outdated)
+    }
+
     /// The size of `path` if it can be used without walking again.
-    fn reusable(&self, path: &Path, modified: Option<SystemTime>) -> Option<u64> {
+    pub(crate) fn reusable(&self, path: &Path, modified: Option<SystemTime>) -> Option<u64> {
         self.reusable_size(path, modified).map(|size| size.bytes)
     }
 
@@ -534,7 +542,7 @@ struct SizeCache(Arc<SharedSizes>);
 
 impl Global for SizeCache {}
 
-fn shared(cx: &mut App) -> Arc<SharedSizes> {
+pub(crate) fn shared(cx: &mut App) -> Arc<SharedSizes> {
     if let Some(cache) = cx.try_global::<SizeCache>() {
         return Arc::clone(&cache.0);
     }
@@ -940,6 +948,36 @@ pub(crate) fn enabled(cx: &App) -> bool {
 /// Subfolder names with their modified times, as listed.
 type Subfolders = Vec<(Arc<str>, Option<SystemTime>)>;
 
+/// Both lists request selected folders even off screen. Sorting needs all top-level
+/// folders in display order. Visible rows are added separately once layout is known.
+pub(crate) fn needed_sizes<'a, K: Clone + Eq + std::hash::Hash + 'a>(
+    waiting: &HashMap<K, Option<SystemTime>>,
+    listed: impl Iterator<Item = &'a K>,
+    by_size: bool,
+    selected: impl Fn(&K) -> bool,
+    top_level: impl Fn(&K) -> bool,
+) -> Vec<K> {
+    if !by_size {
+        // The remaining folders can be far fewer than the selected items.
+        return waiting.keys().filter(|n| selected(n)).cloned().collect();
+    }
+    let mut names: Vec<K> = listed
+        .filter(|n| waiting.contains_key(*n))
+        .cloned()
+        .collect();
+    // Entries no longer listed go last. Expanded descendants wait until drawn.
+    if names.len() < waiting.len() {
+        let listed: HashSet<&K> = names.iter().collect();
+        let rest: Vec<K> = waiting
+            .keys()
+            .filter(|n| !listed.contains(n) && top_level(n))
+            .cloned()
+            .collect();
+        names.extend(rest);
+    }
+    names
+}
+
 impl Explorer {
     /// Before each render: once the current folder is listed, look up what is known and hand
     /// what isn't to the worker (the ones on screen, selected, or all when sorting by size).
@@ -995,7 +1033,7 @@ impl Explorer {
         let reuse = !std::mem::take(&mut self.folder_sizes.stale);
         let shared = shared(cx);
         // Read before the sizes are, so one marked meanwhile is seen at the next look.
-        self.folder_sizes.outdated_seen = shared.outdated_rev.load(Ordering::Relaxed);
+        self.folder_sizes.outdated_seen = shared.outdated_revision();
         let mut sizes = HashMap::new();
         let mut waiting = HashMap::new();
         let folder = key(&path);
@@ -1035,39 +1073,17 @@ impl Explorer {
         if self.folder_sizes.waiting.is_empty() {
             return;
         }
-        let names: Vec<Arc<str>> = if self.sort.uses(arke_core::SortColumn::Size) {
-            // In the list's order (the worker takes one at a time): a map's order was random, so
-            // a slow folder could come first and hold up the rest at random.
-            let in_list: Vec<Arc<str>> = self.model.as_ref().map_or_default(|m| {
-                m.entries
-                    .iter()
-                    .filter(|e| self.folder_sizes.waiting.contains_key(&e.name))
-                    .map(|e| Arc::clone(&e.name))
-                    .collect()
-            });
-            // Anything waiting that the listing no longer has goes last. Not the rows of expanded
-            // folders: the sort doesn't use them, so they are computed once on screen.
-            let listed: std::collections::HashSet<&Arc<str>> = in_list.iter().collect();
-            let rest: Vec<Arc<str>> = self
-                .folder_sizes
-                .waiting
-                .keys()
-                .filter(|n| !listed.contains(n) && arke_core::tree::parent(n).is_none())
-                .cloned()
-                .collect();
-            drop(listed);
-            let mut names = in_list;
-            names.extend(rest);
-            names
-        } else {
-            // Through what is waiting, which gets shorter, not the selection, which can be
-            // every file of a big folder.
-            let waiting = self.folder_sizes.waiting.keys();
-            waiting
-                .filter(|n| self.selection.contains(n))
-                .cloned()
-                .collect()
-        };
+        let listed = self
+            .model
+            .iter()
+            .flat_map(|m| m.entries.iter().map(|e| &e.name));
+        let names = needed_sizes(
+            &self.folder_sizes.waiting,
+            listed,
+            self.sort.uses(arke_core::SortColumn::Size),
+            |n| self.selection.contains(n),
+            |n| arke_core::tree::parent(n).is_none(),
+        );
         self.request_sizes(names, cx);
     }
 
@@ -1175,7 +1191,7 @@ impl Explorer {
             return;
         };
         let shared = shared(cx);
-        let rev = shared.outdated_rev.load(Ordering::Relaxed);
+        let rev = shared.outdated_revision();
         if rev == self.folder_sizes.outdated_seen {
             return;
         }
@@ -1484,6 +1500,23 @@ mod tests {
 
     fn dir(name: &str) -> Entry {
         Entry::new(name, EntryKind::Dir, 0, None, 0)
+    }
+
+    #[test]
+    fn size_requests_include_offscreen_selections_and_sort_in_list_order() {
+        let waiting = HashMap::from([("a", None), ("b", None), ("b/child", None)]);
+        let listed = ["b", "cached", "a"];
+        let requests = |sort| {
+            needed_sizes(
+                &waiting,
+                listed.iter(),
+                sort,
+                |n| *n == "a",
+                |n| !n.contains('/'),
+            )
+        };
+        assert_eq!(requests(false), ["a"]);
+        assert_eq!(requests(true), ["b", "a"]);
     }
 
     #[test]

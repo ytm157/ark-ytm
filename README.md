@@ -6,8 +6,11 @@
 
 ```powershell
 python tools/ark_ytm/build.py
-.\target\debug\ark-ytm.exe
 ```
+
+The script prints the executable path and uses the configured Cargo target directory and pinned Rust toolchain. Windows debug builds keep data in `%LOCALAPPDATA%\ark-ytm-debug\data` by default. An existing `data` directory or `portable` marker beside the executable takes precedence.
+
+After a successful Windows debug build, the script trims older workspace artifacts above a 6 GiB soft budget. Incremental compilation stays enabled. The three latest incremental variants per crate and newest build per target kind are retained even above budget. Shared dependencies, other projects and user data are excluded. Direct Cargo commands do not trigger cleanup.
 
 <details>
 <summary>Upstream Arke documentation</summary>

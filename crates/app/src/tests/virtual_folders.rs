@@ -670,6 +670,27 @@ fn drag_virtual(cx: &mut VisualTestContext, selector: &str) {
 }
 
 #[gpui::test]
+fn virtual_folders_heading_toggles_without_replacing_the_open_root(cx: &mut TestAppContext) {
+    let (ws, cx) = window(cx);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    press(cx, "vf-button-+");
+    cx.simulate_input("Projects");
+    key(cx, "enter");
+    press(cx, "vf-child-1");
+    let panel = view.read_with(cx, |v, _| v.virtual_folder.as_ref().unwrap().panel.clone());
+    assert!(drawn(cx, "vf-node-1"));
+    for _ in 0..2 {
+        press(cx, "vf-heading");
+        assert!(!drawn(cx, "vf-node-1"));
+        assert!(drawn(cx, "vf-child-1"));
+        press(cx, "vf-heading");
+        assert!(drawn(cx, "vf-node-1"));
+        assert!(drawn(cx, "vf-child-1"));
+        assert!(view.read_with(cx, |v, _| v.virtual_folder.as_ref().unwrap().panel == panel));
+    }
+}
+
+#[gpui::test]
 fn virtual_folders_tree_and_favorites_distinguish_identical_node_ids(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -728,6 +749,58 @@ fn virtual_folders_tree_and_favorites_distinguish_identical_node_ids(cx: &mut Te
     press(cx, "vf-unpin-0");
     assert!(!drawn(cx, "vf-favorite-1"));
     assert!(drawn(cx, "vf-file-1-3"));
+}
+
+#[gpui::test]
+fn virtual_folders_only_walk_visible_rows_until_scrolled_or_sorted(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = root.join("Media.arkfolder");
+    let fs = FakeFs::new();
+    // Only the virtual list sees these directories, so physical list reads cannot
+    // populate the shared size cache before we check the viewport.
+    fs.insert_dir(root, vec![file("Media.arkfolder", 1)]);
+    let links: Vec<_> = (0..100)
+        .map(|i| {
+            let name = format!("Album{i:02}");
+            std::fs::create_dir(root.join(&name)).unwrap();
+            fs.insert_dir(root.join(&name), vec![file("photo.jpg", 1024)]);
+            serde_json::json!({"path":name})
+        })
+        .collect();
+    let data = serde_json::json!({"version":1,"data":{"next":1,"folders":{
+        "1":{"name":"root","parent":null,"links":links}
+    }}});
+    std::fs::write(&source, data.to_string()).unwrap();
+    let (ws, cx) = setup_workspace_with(
+        cx,
+        Arc::clone(&fs),
+        Arc::new(FakeShell::default()),
+        root.to_str().unwrap(),
+    );
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "listed", loaded(root.to_str().unwrap()));
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(750.)));
+    super::kit::change(cx, |st| st.folder_sizes = true);
+    view.update(cx, |v, cx| v.open_file_elsewhere(source.clone(), cx));
+    wait_until(cx, &view, "media", |v| v.virtual_folder.is_some());
+    let reads = |i| fs.listings_of(&root.join(format!("Album{i:02}")));
+    super::kit::draw_until(cx, "first visible folder", |_| reads(0) > 0);
+    refresh(cx);
+    assert_eq!(reads(50), 0);
+    assert_eq!(reads(99), 0);
+
+    let position = bounds(cx, "vf-link-0").center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -10000.)),
+        ..gpui::ScrollEvent::default()
+    });
+    super::kit::draw_until(cx, "last visible folder", |_| reads(99) > 0);
+    assert_eq!(reads(50), 0);
+    press(cx, "vf-col-3");
+    super::kit::draw_until(cx, "size sort", |_| (0..100).all(|i| reads(i) > 0));
+    assert!((0..100).all(|i| reads(i) == 1));
 }
 
 #[gpui::test]
@@ -893,6 +966,17 @@ fn virtual_folders_find_nested_documents_without_global_search(cx: &mut TestAppC
         drawn(cx, "vf-link-1")
     });
     assert!(!drawn(cx, "vf-link-2"));
+    press(cx, "vf-button-+");
+    cx.simulate_input("Global");
+    key(cx, "enter");
+    assert_eq!(
+        bounds(cx, "vf-kind").size,
+        bounds(cx, "vf-kind-file-0").size
+    );
+    assert_eq!(
+        bounds(cx, "vf-kind").left(),
+        bounds(cx, "vf-kind-file-1").left()
+    );
 }
 
 #[gpui::test]
@@ -901,6 +985,12 @@ fn virtual_folders_follow_this_pc_without_collapsing_with_it(cx: &mut TestAppCon
     let (_ws, cx) = window(cx);
     let check_order = |cx: &mut VisualTestContext| {
         let heading = bounds(cx, "vf-heading");
+        let icon = bounds(cx, "vf-icon");
+        for neighbor in ["this-pc-header-icon", "network-header-icon"] {
+            let other = bounds(cx, neighbor);
+            assert_eq!(icon.left(), other.left(), "align with {neighbor}");
+            assert_eq!(icon.size, other.size);
+        }
         assert!(bounds(cx, "this-pc-header").bottom() <= heading.top());
         assert!(heading.bottom() <= bounds(cx, "network-header").top());
     };

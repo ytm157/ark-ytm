@@ -133,13 +133,67 @@ impl Panel {
     }
 
     fn computing(&self, path: &std::path::Path) -> bool {
-        self.walk.is_some()
+        self.sizing
             && !self.sizes.contains_key(path)
             && self
                 .details
                 .get(path)
                 .and_then(Option::as_ref)
                 .is_some_and(arke_core::Entry::is_dir_like)
+    }
+
+    /// ScrollHandle knows the final viewport after layout. Check actual intersections:
+    /// partially visible rows and wrapped tiles sharing a row all count.
+    fn size_requests(&self, rows: &[Row], cx: &Context<Self>) -> Div {
+        if self.walk.is_some() || self.waiting.is_empty() {
+            return div();
+        }
+        let by_size = self.sort == Col::Size;
+        let needed = explorer::sizes::needed_sizes(
+            &self.waiting,
+            rows.iter().filter_map(|row| row.path.as_ref()),
+            by_size,
+            |p| self.selected.as_ref() == Some(p) || self.marked.contains(p),
+            |_| true,
+        );
+        // Retain only indices, not a second copy of every off-screen path.
+        let candidates: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, row)| {
+                (!by_size && self.waiting.contains_key(row.path.as_ref()?))
+                    .then_some((ix, row.index))
+            })
+            .collect();
+        let scroll = self.scroll.clone();
+        let revision = self.size_revision;
+        let this = cx.entity().downgrade();
+        div().on_children_prepainted(move |_, _, cx| {
+            let viewport = scroll.bounds();
+            let offset = scroll.offset().y;
+            let visible: Vec<_> = candidates
+                .iter()
+                .filter_map(|(ix, link)| {
+                    let bounds = scroll.bounds_for_item(*ix)?;
+                    (bounds.top() + offset < viewport.bottom()
+                        && bounds.bottom() + offset > viewport.top())
+                    .then_some(*link)
+                })
+                .collect();
+            if needed.is_empty() && visible.is_empty() {
+                return;
+            }
+            let this = this.clone();
+            let mut paths = needed.clone();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |s, cx| {
+                    if s.size_revision == revision {
+                        paths.extend(visible.into_iter().map(|i| s.scanned[i].0.clone()));
+                        s.measure_folders(paths, cx);
+                    }
+                });
+            });
+        })
     }
 
     fn rows(&self, cx: &App) -> Vec<Row> {
@@ -400,7 +454,9 @@ impl Panel {
             || format!("vf-link-{}", row.index),
             |id| format!("vf-child-{id}"),
         );
-        let icon = if pin.is_some() {
+        // Both a catalog child and a disk-backed catalog at the global root are virtual.
+        let is_virtual = pin.is_some();
+        let icon = if is_virtual {
             virtual_icon().into_any_element()
         } else if let Some(path) = &row.path {
             if let Some(Some(entry)) = self.details.get(path) {
@@ -470,7 +526,7 @@ impl Panel {
                         Some(p) if !row.folder => {
                             crate::explorer::path_icon(p, theme::scaled_px(40.))
                         }
-                        _ if row.child.is_some() => crate::assets::tinted(
+                        _ if is_virtual => crate::assets::tinted(
                             Icon::Subfolders,
                             theme::scaled_px(40.),
                             theme::signal(),
@@ -490,12 +546,19 @@ impl Panel {
                             .child(name),
                     )
                     .child(explorer::date_cell(date.into(), self.width(Col::Modified)))
-                    .child(if row.child.is_some() {
+                    .child(if is_virtual {
+                        let document = row.child.is_none();
                         self.cell(Col::Type)
                             .child(
                                 div()
                                     .truncate()
-                                    .debug_selector(|| "vf-kind".to_owned())
+                                    .debug_selector(move || {
+                                        if document {
+                                            format!("vf-kind-file-{}", row.index)
+                                        } else {
+                                            "vf-kind".to_owned()
+                                        }
+                                    })
                                     .px(theme::s_8())
                                     .rounded(theme::r_4())
                                     .bg(theme::signal_wash())
@@ -532,8 +595,10 @@ impl Render for Panel {
                 self.name_width = view.read(cx).reference_name_width(window, &others);
             }
         }
+        self.sync_sizes(cx);
         let rows = self.rows(cx);
-        let mut list = div()
+        let mut list = self
+            .size_requests(&rows, cx)
             .id(("vf-list", self.active.unwrap_or_default()))
             .flex_1()
             .min_h_0()

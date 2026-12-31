@@ -6,8 +6,11 @@
 
 ```powershell
 python tools/ark_ytm/build.py
-.\target\debug\ark-ytm.exe
 ```
+
+脚本会输出可执行文件的实际路径，构建目录沿用 Cargo 配置和项目锁定的 Rust 版本。Windows Debug 版默认把数据保存在 `%LOCALAPPDATA%\ark-ytm-debug\data`。程序旁已有 `data` 文件夹或 `portable` 标记时，仍使用该便携目录。
+
+Windows Debug 构建保留增量编译。脚本成功后，若本项目的增量缓存和可识别的编译产物合计超过 6 GiB，就优先清理较旧的版本。每个包保留最近三组增量缓存和每种目标最新的编译产物。保留项可能超过预算。共享依赖、其他项目和用户数据不参与清理。直接运行 Cargo 不触发此清理。
 
 <details>
 <summary>上游 Arke 文档</summary>

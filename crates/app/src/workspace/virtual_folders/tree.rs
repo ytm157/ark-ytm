@@ -6,6 +6,7 @@
 
 use super::super::sidebar::sections::section_label;
 use super::*;
+use crate::a11y::A11yExt as _;
 
 pub(in crate::workspace) struct Tree {
     workspace: WeakEntity<Workspace>,
@@ -97,7 +98,7 @@ impl Tree {
             Self {
                 workspace,
                 store,
-                expanded: true,
+                expanded: false,
                 folded: HashSet::new(),
                 expanded_files: HashSet::new(),
                 folded_children: HashMap::new(),
@@ -162,6 +163,14 @@ impl Tree {
         cx.notify();
     }
 
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.expanded = !self.expanded;
+        if self.expanded {
+            self.store.update(cx, Store::search_documents);
+        }
+        cx.notify();
+    }
+
     fn heading(&self, root: bool, cx: &Context<Self>) -> Div {
         div()
             .flex()
@@ -171,6 +180,10 @@ impl Tree {
                 div()
                     .id("vf-heading")
                     .debug_selector(|| "vf-heading".to_owned())
+                    .a11y_button(t!("vf.title").into_owned())
+                    .a11y_open_close(self.expanded, cx.entity().downgrade(), |s, _, cx| {
+                        s.toggle(cx);
+                    })
                     .group("vf-heading")
                     .flex_1()
                     .min_w_0()
@@ -188,14 +201,15 @@ impl Tree {
                     .child(
                         div()
                             .id("vf-toggle")
+                            .h(theme::h_row_side())
+                            .ml(-theme::s_4())
+                            .flex()
+                            .flex_none()
+                            .items_center()
                             .debug_selector(|| "vf-toggle".to_owned())
                             .on_click(cx.listener(|s, _, _, cx| {
                                 cx.stop_propagation();
-                                s.expanded = !s.expanded;
-                                if s.expanded {
-                                    s.store.update(cx, Store::search_documents);
-                                }
-                                cx.notify();
+                                s.toggle(cx);
                             }))
                             .when(self.expanded, |d| {
                                 d.invisible()
@@ -203,8 +217,14 @@ impl Tree {
                             })
                             .child(chevron(self.expanded)),
                     )
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.open(None, Mode::Browse, w, cx);
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        // Opening the root also expands the section and discovers documents.
+                        // A fold, or reopening the current root, should not reset the pane.
+                        if !this.expanded && !root {
+                            this.open(None, Mode::Browse, w, cx);
+                        } else {
+                            this.toggle(cx);
+                        }
                     })),
             )
             .when(self.store.read(cx).ready(), |d| {
@@ -229,7 +249,6 @@ impl Tree {
             .flex_none()
             .flex()
             .flex_col()
-            .px(theme::s_8())
             .text_size(theme::fs_14())
             .text_color(theme::text())
             .child(self.heading(here.is_some_and(|v| v.1.is_none()), cx));
@@ -238,6 +257,7 @@ impl Tree {
         if self.expanded && (!data.folders.is_empty() || !documents.is_empty()) {
             let mut rows = div()
                 .id("vf-tree")
+                .px(theme::s_8())
                 .max_h(theme::scaled_px(198.))
                 .overflow_y_scroll();
             let parents: HashSet<_> = data.folders.values().filter_map(|f| f.parent).collect();
