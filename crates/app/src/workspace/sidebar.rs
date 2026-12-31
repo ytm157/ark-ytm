@@ -1322,10 +1322,6 @@ impl Sidebar {
                     .then(|| self.render_home_button(false, cx))
                     .flatten(),
             )
-            .child(self.virtual_folders.update(cx, |tree, cx| {
-                let here=self.props.view.as_ref().filter(|_|!self.props.page_shown()).and_then(|v|v.read(cx).virtual_folder.as_ref().filter(|loc|loc.source.is_none()).map(|loc|loc.id));
-                tree.render(here,cx)
-            }))
             .child(self.render_places_and_tabs(cx));
         self.expand_cue.slide(
             body,

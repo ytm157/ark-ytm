@@ -40,13 +40,19 @@ pub(super) fn surface(id: &'static str) -> gpui::Stateful<Div> {
 
 impl Panel {
     pub(super) fn copy_path(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_some() {
-            let paths = self
-                .chosen(cx)
+        let Some(selected) = &self.selected else {
+            return;
+        };
+        let paths = if self.active.is_none() {
+            selected.display().to_string()
+        } else {
+            self.chosen(cx)
                 .iter()
                 .map(|l| l.path.display().to_string())
                 .collect::<Vec<_>>()
-                .join("\r\n");
+                .join("\r\n")
+        };
+        if !paths.is_empty() {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(paths));
         }
     }
@@ -336,7 +342,7 @@ impl Panel {
                 "vf-refresh",
                 Icon::Refresh,
                 t!("nav.refresh").into_owned(),
-                |s, _, c| s.scan_files(c),
+                |s, _, c| s.refresh(c),
             ));
         }
     }
@@ -354,7 +360,15 @@ impl Panel {
                 Self::open_selected,
             ));
         }
-        if self.selected.is_some() {
+        if self.active.is_some() && self.selected.is_some() {
+            if crate::tags::on(cx) {
+                items.push((
+                    "vf-tags",
+                    Icon::Tag,
+                    t!("tag.list").into_owned(),
+                    Self::tag_menu,
+                ));
+            }
             self.open_items(&mut items);
             Self::link_items(&mut items);
         } else {

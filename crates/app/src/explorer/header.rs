@@ -34,7 +34,7 @@ pub(crate) struct Resizing {
 
 impl Resizing {
     /// A divider is being dragged and has moved.
-    pub(super) const fn moved(&self) -> bool {
+    pub(crate) const fn moved(&self) -> bool {
         self.changed && self.drag.is_some()
     }
 

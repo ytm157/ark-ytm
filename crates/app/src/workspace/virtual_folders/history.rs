@@ -99,6 +99,7 @@ impl Location {
         let workspace = cx.weak_entity();
         view.update(cx, |e, cx| {
             let panel = Panel::new(
+                view.downgrade(),
                 workspace,
                 store,
                 e.focus_handle(cx),
@@ -109,7 +110,13 @@ impl Location {
                 p.row_height = e.row_height();
                 p.forward = start.is_none() && e.history.can_go_forward();
                 p.show(id, window, cx);
-                p.selected = selected.filter(|path| p.links(cx).iter().any(|l| &l.path == path));
+                p.selected = selected.filter(|path| {
+                    if p.active.is_none() {
+                        p.store.read(cx).documents().contains(path)
+                    } else {
+                        p.links(cx).iter().any(|l| &l.path == path)
+                    }
+                });
                 p.scroll_to_selection(cx);
                 if let Some(mode) = start.filter(|m| *m != Mode::Browse) {
                     p.start(mode, window, cx);
@@ -128,7 +135,6 @@ impl Location {
                 let title = panel.title(cx);
                 let changed = here.id != panel.active;
                 let source = panel.source(cx);
-                let renamed = here.title != title || here.source != source;
                 let from = changed.then(|| here.snapshot());
                 here.selected.clone_from(&panel.selected);
                 here.source = source;
@@ -138,9 +144,8 @@ impl Location {
                     let target = here.snapshot();
                     Self::record(e, Some(from), &target, cx);
                 }
-                if changed || renamed {
-                    cx.notify();
-                }
+                // Selection and asynchronous sizes also feed the shared status row.
+                cx.notify();
             });
             let here = Self {
                 source: panel.read(cx).source(cx),

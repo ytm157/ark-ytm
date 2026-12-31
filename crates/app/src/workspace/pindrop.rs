@@ -27,7 +27,7 @@ use gpui::{
     SharedString, Window, prelude::*, px,
 };
 
-use super::{DraggedTab, Workspace};
+use super::{DraggedTab, Workspace, virtual_folders::Pin};
 use crate::explorer::drop_policy::{Highlight, Insert, Op, Source, Target, Zone};
 use crate::explorer::{DraggedFiles, FileDrag};
 use crate::settings::{PinSlot, Settings, SettingsStore};
@@ -240,7 +240,7 @@ pub(super) trait PinDrag: 'static {
 impl PinDrag for DraggedTab {
     fn adds(&self, ws: &Workspace, cx: &App) -> bool {
         let source = Source::Tab {
-            folder: ws.dragged_tab_folder(cx).is_some(),
+            folder: ws.dragged_tab_folder(cx).is_some() || ws.dragged_virtual(cx).is_some(),
         };
         crate::explorer::decide_other(source, Target::FavoritesGap, Zone::Middle).op
             == Op::AddFavorite
@@ -338,6 +338,14 @@ fn with_kinds(fs: &dyn arke_core::Fs, paths: Vec<PathBuf>) -> Vec<(PathBuf, bool
 
 impl Workspace {
     /// The folder of the tab being dragged, unless a page (Home, Settings) covers it.
+    fn dragged_virtual(&self, cx: &App) -> Option<Pin> {
+        let view = self.tabs.get(self.tab_drag.tab?)?.view();
+        if self.page_title(view.entity_id()).is_some() {
+            return None;
+        }
+        view.read(cx).virtual_folder.as_ref()?.pin()
+    }
+
     pub(super) fn dragged_tab_folder(&self, cx: &App) -> Option<PathBuf> {
         let tab = self.tabs.get(self.tab_drag.tab?)?;
         let view = tab.view();
@@ -432,6 +440,22 @@ impl Workspace {
         if items.is_empty() {
             return;
         }
+        let items: Vec<_> = items
+            .iter()
+            .filter(|(p, folder)| {
+                if !folder && super::virtual_folders::is_file(p) {
+                    Pin::file(p.clone()).add(cx);
+                    false
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let items = items.as_slice();
         let places = Arc::clone(&self.active_view().read(cx).places);
         SettingsStore::global(cx).update(cx, |s, cx| {
             s.update(|st| st.insert_pins(items, slot, &places), cx);
@@ -448,6 +472,13 @@ impl Workspace {
     /// The dragged tab dropped on a pin area at the cursor: its folder is added there.
     pub(super) fn drop_tab_to_pin_area(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let slot = current(window, cx);
+        if let Some(pin) = self.dragged_virtual(cx) {
+            self.tab_drag.tab = None;
+            clear(cx);
+            pin.add(cx);
+            cx.notify();
+            return true;
+        }
         let folder = self.dragged_tab_folder(cx);
         self.tab_drag.tab = None;
         let (Some(slot), Some(folder)) = (slot, folder) else {
@@ -479,9 +510,14 @@ pub(super) trait PinDrops: Sized {
 impl PinDrops for gpui::Stateful<gpui::Div> {
     fn with_pin_drops(self, ws: &gpui::WeakEntity<Workspace>) -> Self {
         let ws = ws.clone();
-        self.on_drop(move |_: &DraggedTab, window, cx| {
-            let _ = ws.update(cx, |this, cx| this.drop_tab_to_pin_area(window, cx));
-        })
+        self.drag_over::<Pin>(|s, _, _, _| s.bg(crate::theme::signal_wash()))
+            .on_drop(|pin: &Pin, _, cx| {
+                cx.stop_propagation();
+                pin.add(cx);
+            })
+            .on_drop(move |_: &DraggedTab, window, cx| {
+                let _ = ws.update(cx, |this, cx| this.drop_tab_to_pin_area(window, cx));
+            })
     }
 }
 

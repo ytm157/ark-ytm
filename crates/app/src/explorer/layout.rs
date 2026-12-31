@@ -49,10 +49,10 @@ pub(super) fn preview_drag_max() -> gpui::Pixels {
     crate::theme::scaled_px(960.)
 }
 /// Details row padding: left and right (the last column keeps this much air before its divider).
-pub(super) fn row_pad_l() -> Pixels {
+pub(crate) fn row_pad_l() -> Pixels {
     theme::s_12()
 }
-pub(super) fn row_pad_r() -> Pixels {
+pub(crate) fn row_pad_r() -> Pixels {
     theme::s_16()
 }
 /// Gap between Details columns. A column's divider sits in the middle of the gap after it.

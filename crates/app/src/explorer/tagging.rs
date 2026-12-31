@@ -21,9 +21,10 @@ mod sticking;
 
 pub(crate) use colors::{OnPick, Pick, color_row};
 pub(super) use finder::{Finder, Row};
-pub(super) use list::{TagDrag, bind_keys, tag_over};
+pub(super) use list::bind_keys;
+pub(crate) use list::{TagDrag, tag_over};
 pub(super) use search::{Among, Listed, TagSearch, find, missing_info};
-pub(super) use sticking::carried;
+pub(crate) use sticking::carried;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -205,7 +206,9 @@ impl Tagging {
 impl Explorer {
     /// Before each render: what is lit moves on, and tags deleted meanwhile are let go of.
     pub(super) fn sync_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.follow_outside(cx);
+        if self.virtual_folder.is_none() {
+            self.follow_outside(cx);
+        }
         self.sync_tag_list(window, cx);
         self.follow_tags(cx);
         if self.tagging.over_at.is_some() && self.tagging.over_at != self.here() {

@@ -611,3 +611,311 @@ fn check_segments(cx: &mut VisualTestContext, view: &Entity<Explorer>, shell: &F
     key(cx, "escape");
     assert!(!view.read_with(cx, |v, _| v.quick_look.open));
 }
+
+#[gpui::test]
+fn virtual_folders_up_in_inactive_pane_stays_with_its_document(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = root.join("Archive.arkfolder");
+    std::fs::write(&source, crate::workspace::virtual_folders::initial_bytes()).unwrap();
+    let other = root.join("Other");
+    let below = other.join("Below");
+    let fs = FakeFs::new();
+    fs.insert_dir(root, vec![file("Archive.arkfolder", 1), dir("Other")]);
+    fs.insert_dir(&other, vec![dir("Below")]);
+    fs.insert_dir(&below, vec![]);
+    let (ws, cx) = setup_workspace_with(
+        cx,
+        fs,
+        Arc::new(FakeShell::default()),
+        root.to_str().unwrap(),
+    );
+    let left = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &left, "root", loaded(root.to_str().unwrap()));
+    cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(850.)));
+    left.update(cx, |v, cx| v.open_file_elsewhere(source.clone(), cx));
+    wait_until(cx, &left, "document", |v| v.virtual_folder.is_some());
+    let right = ws.update_in(cx, |ws, w, cx| {
+        ws.split(0, other.clone(), w, cx);
+        ws.active_view().clone()
+    });
+    wait_until(cx, &right, "right", loaded(other.to_str().unwrap()));
+    right.update(cx, |v, cx| v.navigate(below.clone(), NavKind::New, cx));
+    wait_until(
+        cx,
+        &right,
+        "right has its own history",
+        loaded(below.to_str().unwrap()),
+    );
+    refresh(cx);
+    press(cx, &format!("vf-button-{}", t!("nav.up")));
+    wait_until(cx, &left, "document parent", loaded(root.to_str().unwrap()));
+    refresh(cx);
+    assert!(
+        right.read_with(cx, |v, _| loaded(below.to_str().unwrap())(v)
+            && v.display_path() == Some(below.as_path()))
+    );
+    assert!(left.read_with(cx, |v, _| v.selection.contains("Archive.arkfolder")));
+}
+
+fn drag_virtual(cx: &mut VisualTestContext, selector: &str) {
+    use gpui::{Modifiers, MouseButton};
+    let source = bounds(cx, selector);
+    super::favorites::pick_up(cx, source);
+    let to = bounds(cx, "pin-list-label").center();
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    refresh(cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    refresh(cx);
+}
+
+#[gpui::test]
+fn virtual_folders_tree_and_favorites_distinguish_identical_node_ids(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let fs = FakeFs::new();
+    for title in ["Alpha", "Beta"] {
+        let data = serde_json::json!({"version":1,"data":{"next":3,"folders":{
+            "1":{"name":"root","parent":null,"links":[]},
+            "2":{"name":"Branch","parent":1,"links":[]},
+            "3":{"name":format!("{title} leaf"),"parent":2,"links":[]}
+        }}});
+        std::fs::write(root.join(format!("{title}.arkfolder")), data.to_string()).unwrap();
+    }
+    fs.insert_dir(
+        root,
+        vec![
+            file("Alpha.arkfolder", 1),
+            file("Beta.arkfolder", 1),
+            dir("Other"),
+        ],
+    );
+    let (ws, cx) = setup_workspace_with(
+        cx,
+        fs,
+        Arc::new(FakeShell::default()),
+        root.to_str().unwrap(),
+    );
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "listed", loaded(root.to_str().unwrap()));
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(950.)));
+    super::kit::change(cx, |st| st.pinned = vec![root.join("Other")]);
+    refresh(cx);
+    press(cx, "vf-heading");
+    assert!(drawn(cx, "vf-link-0") && drawn(cx, "vf-link-1"));
+    press(cx, "vf-link-0");
+    key(cx, "ctrl-shift-c");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(
+        copied,
+        Some(root.join("Alpha.arkfolder").display().to_string())
+    );
+    for ix in 0..2 {
+        press(cx, &format!("vf-file-fold-{ix}-1"));
+        let leaf = format!("vf-file-{ix}-3");
+        super::kit::draw_until(cx, "portable children", |cx| drawn(cx, &leaf));
+        drag_virtual(cx, &leaf);
+        assert!(drawn(cx, &format!("vf-favorite-{ix}")));
+    }
+    press(cx, "vf-file-fold-0-2");
+    assert!(!drawn(cx, "vf-file-0-3") && drawn(cx, "vf-file-1-3"));
+    press(cx, "vf-favorite-0");
+    wait_until(cx, &view, "beta", |v| v.tab_title() == "Beta leaf");
+    refresh(cx);
+    press(cx, "vf-favorite-1");
+    wait_until(cx, &view, "alpha", |v| v.tab_title() == "Alpha leaf");
+    refresh(cx);
+    press(cx, "vf-unpin-0");
+    assert!(!drawn(cx, "vf-favorite-1"));
+    assert!(drawn(cx, "vf-file-1-3"));
+}
+
+#[gpui::test]
+fn virtual_folders_size_and_tag_use_the_real_directory_not_the_alias(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let folder = root.join("Original");
+    std::fs::create_dir(&folder).unwrap();
+    let source = root.join("Media.arkfolder");
+    let data = serde_json::json!({"version":1,"data":{"next":1,"folders":{
+        "1":{"name":"root","parent":null,"links":[{"path":"Original","alias":"Alias"}]}
+    }}});
+    std::fs::write(&source, data.to_string()).unwrap();
+    let fs = FakeFs::new();
+    fs.insert_dir(root, vec![file("Media.arkfolder", 1), dir("Original")]);
+    fs.insert_dir(&folder, vec![file("photo.jpg", 1024), dir("Nested")]);
+    fs.insert_dir(folder.join("Nested"), vec![file("other.png", 2048)]);
+    let (ws, cx) = setup_workspace_with(
+        cx,
+        fs,
+        Arc::new(FakeShell::default()),
+        root.to_str().unwrap(),
+    );
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "listed", loaded(root.to_str().unwrap()));
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+    super::kit::change(cx, |st| {
+        st.tags_on = true;
+        st.folder_sizes = true;
+        st.status_chip = true;
+    });
+    view.update(cx, |v, cx| v.open_file_elsewhere(source.clone(), cx));
+    wait_until(cx, &view, "media", |v| v.virtual_folder.is_some());
+    let size = format!(
+        "size:{}:{}",
+        folder.display(),
+        arke_core::format::format_size_column(3072)
+    );
+    super::kit::draw_until(cx, "recursive folder size", |cx| drawn(cx, &size));
+    press(cx, "vf-link-0");
+    assert!(drawn(cx, "status-row-selection") && drawn(cx, "tag-pile"));
+    right_click(cx, "vf-link-0");
+    press(cx, "vf-tags");
+    cx.simulate_input("Reviewed");
+    key(cx, "enter");
+    refresh(cx);
+    cx.update(|_, cx| {
+        let store = crate::tags::TagStore::global(cx).read(cx);
+        let tags = store.items();
+        assert_eq!(tags.of(&arke_core::path::key(&folder)).len(), 1);
+        assert!(tags.of(&arke_core::path::key(&source)).is_empty());
+        assert!(
+            tags.of(&arke_core::path::key(&root.join("Alias")))
+                .is_empty()
+        );
+    });
+    assert!(drawn(cx, "tag-mark-0"));
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), data.to_string());
+}
+
+#[gpui::test]
+fn virtual_folders_global_favorites_follow_renames_and_removal(cx: &mut TestAppContext) {
+    let (ws, cx) = window(cx);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    super::kit::change(cx, |s| s.pinned = vec![std::path::PathBuf::from(r"C:\w\a")]);
+    refresh(cx);
+    press(cx, "vf-button-+");
+    cx.simulate_input("Work");
+    key(cx, "enter");
+    drag_virtual(cx, "vf-child-1");
+    assert!(drawn(cx, "vf-favorite-0"));
+    drag_virtual(cx, "vf-node-1");
+    assert!(!drawn(cx, "vf-favorite-1"));
+    press(cx, "vf-node-1");
+    press(cx, &format!("vf-button-{}", t!("menu.rename")));
+    cx.simulate_input("Projects");
+    key(cx, "enter");
+    press(cx, "vf-heading");
+    press(cx, "vf-favorite-0");
+    assert!(view.read_with(cx, |v, _| v.tab_title() == "Projects"));
+    let delete = format!("vf-button-{}", t!("vf.del"));
+    press(cx, &delete);
+    press(cx, &delete);
+    assert!(!drawn(cx, "vf-favorite-0"));
+}
+
+#[gpui::test]
+fn virtual_folders_can_pin_a_document_from_the_disk_list(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let root = temp.path();
+    let source = root.join("Project.arkfolder");
+    let bytes = crate::workspace::virtual_folders::initial_bytes();
+    std::fs::write(&source, &bytes).unwrap();
+    let fs = FakeFs::new();
+    fs.insert_dir(root, vec![file("Project.arkfolder", 1), dir("Other")]);
+    let (ws, cx) = setup_workspace_with(
+        cx,
+        fs,
+        Arc::new(FakeShell::default()),
+        root.to_str().unwrap(),
+    );
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "listed", loaded(root.to_str().unwrap()));
+    super::kit::change(cx, |s| s.pinned = vec![root.join("Other")]);
+    refresh(cx);
+    let to = bounds(cx, "pin-list-label").center();
+    assert!(drag_to(cx, "Project.arkfolder", to));
+    press(cx, "vf-favorite-0");
+    wait_until(cx, &view, "pinned document", |v| v.tab_title() == "Project");
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+}
+
+#[gpui::test]
+fn virtual_folders_discover_unvisited_indexed_directories(cx: &mut TestAppContext) {
+    use crate::global_search::{GlobalSearch, Roots};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\start", vec![]);
+    fs.insert_dir(
+        r"C:\project\src",
+        vec![file("Src.arkfolder", 1), file("ignored.txt", 1)],
+    );
+    fs.insert_dir(r"C:\project\docs", vec![file("Docs.ARKFOLDER", 1)]);
+    fs.insert_dir(r"\\nas\share\team", vec![file("Shared.arkfolder", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\start");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "start", loaded(r"C:\start"));
+    cx.update(|_, cx| {
+        GlobalSearch::init(
+            fs,
+            shell,
+            Roots::Fixed(vec![std::path::PathBuf::from(r"C:\")]),
+            None,
+            cx,
+        );
+        crate::workspace::virtual_folders::watch_index(cx);
+    });
+    super::kit::change(cx, |s| {
+        s.global_search = true;
+        s.search_network = vec![std::path::PathBuf::from(r"\\nas\share")];
+    });
+    press(cx, "vf-heading");
+    super::kit::draw_until(cx, "two local catalogs and an indexed share", |cx| {
+        drawn(cx, "vf-link-2")
+    });
+    assert!(!drawn(cx, "vf-link-3"));
+    assert!(drawn(cx, "vf-file-2-1"));
+}
+
+#[gpui::test]
+fn virtual_folders_find_nested_documents_without_global_search(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\project", vec![dir("src"), dir("docs")]);
+    fs.insert_dir(r"C:\project\src", vec![file("Code.arkfolder", 1)]);
+    fs.insert_dir(r"C:\project\docs", vec![file("Notes.arkfolder", 1)]);
+    fs.insert_dir(r"C:\elsewhere", vec![file("Other.arkfolder", 1)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), r"C:\project");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "project", loaded(r"C:\project"));
+    refresh(cx);
+    press(cx, "vf-heading");
+    super::kit::draw_until(cx, "two catalogs below project", |cx| {
+        drawn(cx, "vf-link-1")
+    });
+    assert!(!drawn(cx, "vf-link-2"));
+}
+
+#[gpui::test]
+fn virtual_folders_follow_this_pc_without_collapsing_with_it(cx: &mut TestAppContext) {
+    use crate::settings::SidebarSection;
+    let (_ws, cx) = window(cx);
+    let check_order = |cx: &mut VisualTestContext| {
+        let heading = bounds(cx, "vf-heading");
+        assert!(bounds(cx, "this-pc-header").bottom() <= heading.top());
+        assert!(heading.bottom() <= bounds(cx, "network-header").top());
+    };
+    check_order(cx);
+    press(cx, "this-pc-header");
+    check_order(cx);
+    super::kit::change(cx, |s| {
+        s.sidebar_order = ["home", "favorites", "network", "this_pc", "tabs"]
+            .map(str::to_owned)
+            .to_vec();
+        s.hidden_sections = vec![SidebarSection::ThisPc];
+    });
+    refresh(cx);
+    assert!(!drawn(cx, "this-pc-header"));
+    assert!(bounds(cx, "network-header").bottom() <= bounds(cx, "vf-heading").top());
+    press(cx, "vf-heading");
+    assert!(drawn(cx, "vf-pane"));
+}

@@ -25,13 +25,11 @@ pub(super) const COLUMNS: [Col; 5] = [
 impl Panel {
     pub(super) fn width(&self, col: Col) -> Pixels {
         self.widths.get(&col).copied().unwrap_or_else(|| {
-            theme::scaled_px(match col {
-                Col::Name => 260.,
-                Col::Location => 210.,
-                Col::Modified => 128.,
-                Col::Type => 122.,
-                _ => 76.,
-            })
+            if col == Col::Name {
+                self.name_width
+            } else {
+                crate::prefs::width(col)
+            }
         })
     }
 
@@ -50,16 +48,8 @@ impl Panel {
         list: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let mut header = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(col_gap())
-            .px(theme::s_8())
-            .h(theme::h_row())
-            .border_b_1()
-            .border_color(theme::line());
-        let mut width = theme::s_16();
+        let mut header = crate::explorer::details_header().min_w_full();
+        let mut width = crate::explorer::row_pad_l() + crate::explorer::row_pad_r() - col_gap();
         for (i, col) in COLUMNS.into_iter().enumerate() {
             let cell = label_cell(
                 ("vf-col", i),
@@ -84,7 +74,8 @@ impl Panel {
             .id("vf-hscroll")
             .flex_1()
             .min_h_0()
-            .mx(theme::s_12())
+            .ml(theme::list_inset())
+            .mr(theme::s_8())
             .overflow_x_scroll()
             .track_scroll(&self.horizontal)
             .child(
@@ -130,7 +121,7 @@ impl ColumnList for Panel {
     }
     fn before_label(&self, col: Col) -> Pixels {
         if col == Col::Name {
-            theme::icon() + theme::s_8()
+            theme::icon() + col_gap()
         } else {
             px(0.)
         }
@@ -163,8 +154,14 @@ impl ColumnList for Panel {
             values
                 .iter()
                 .map(|text| {
-                    measure(text, theme::fs_14())
-                        + self.before_label(col)
+                    measure(
+                        text,
+                        if col == Col::Name {
+                            theme::fs_14()
+                        } else {
+                            theme::fs_12()
+                        },
+                    ) + self.before_label(col)
                         + if col == Col::Type {
                             theme::s_16()
                         } else {

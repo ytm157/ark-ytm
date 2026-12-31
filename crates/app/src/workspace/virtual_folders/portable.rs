@@ -77,6 +77,7 @@ pub(crate) fn register(path: PathBuf, cx: &mut App) {
             s.registrations.push(path);
         } else if record(&mut s.data, path) {
             json_store::changed(s, cx);
+            cx.notify();
         }
     });
 }
@@ -253,6 +254,7 @@ impl Store {
             return other;
         }
         register(path.to_owned(), cx);
+        self.publish_outline(cx);
         let view = cx.new(|_| self);
         Self::global(cx).update(cx, |s, _| {
             s.opened.retain(|w| w.upgrade().is_some());

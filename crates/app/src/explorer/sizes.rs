@@ -613,7 +613,7 @@ fn archived_total(fs: &dyn Fs, path: &Path) -> Option<u64> {
 
 /// A background walk for one folder's total, which stops when it is dropped or [`Self::stop`]ped
 /// (the selection moved on, the folder was left).
-pub(super) struct TotalWalk {
+pub(crate) struct TotalWalk {
     cancel: Arc<AtomicBool>,
     /// Told when the walk stops, as it may be waiting for its turn.
     turns: Option<Arc<DiskTurns>>,
@@ -691,7 +691,7 @@ impl TotalWalk {
     /// Works out the totals of `paths` one after the other on a low-priority thread (the
     /// selected folders the status row was asked about, #991); `each` is called from it with each
     /// result (`None`: unreadable, or not on this disk). Stops at the next folder once dropped.
-    pub(super) fn start_each(
+    pub(crate) fn start_each(
         paths: Vec<PathBuf>,
         fs: Arc<dyn Fs>,
         cx: &mut App,
@@ -932,7 +932,7 @@ pub(crate) enum FolderSize {
 }
 
 /// The "Calculate folder sizes" setting.
-pub(super) fn enabled(cx: &App) -> bool {
+pub(crate) fn enabled(cx: &App) -> bool {
     cx.try_global::<crate::settings::GlobalSettings>()
         .is_some_and(|g| g.0.read(cx).settings.folder_sizes)
 }

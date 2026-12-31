@@ -14,7 +14,11 @@ mod columns;
 mod document;
 mod history;
 mod inline;
+mod library;
 mod listing;
+pub(crate) use library::{changed_entries, listed, watch_index};
+mod pins;
+pub(super) use pins::{Pin, favorite_rows};
 mod menu;
 mod portable;
 pub(crate) use document::{initial_bytes, is_file};
@@ -104,6 +108,9 @@ pub(crate) struct Location {
 }
 
 pub(crate) struct Panel {
+    owner: WeakEntity<crate::explorer::Explorer>,
+    sizes: HashMap<PathBuf, Option<u64>>,
+    walk: Option<crate::explorer::sizes::TotalWalk>,
     workspace: WeakEntity<Workspace>,
     store: Entity<Store>,
     shell: Arc<dyn crate::shell::Shell>,
@@ -129,13 +136,16 @@ pub(crate) struct Panel {
     message: String,
     request: u64,
     scan: u64,
+    scanned: Vec<(PathBuf, bool)>,
     row_height: gpui::Pixels,
+    name_width: gpui::Pixels,
     horizontal: gpui::ScrollHandle,
     scroll: gpui::ScrollHandle,
 }
 
 impl Panel {
     fn new(
+        owner: WeakEntity<crate::explorer::Explorer>,
         workspace: WeakEntity<Workspace>,
         store: Entity<Store>,
         focus: FocusHandle,
@@ -167,22 +177,34 @@ impl Panel {
                 if this.child.is_some_and(|id| !data.folders.contains_key(&id)) {
                     this.child = None;
                 }
-                if this
-                    .selected
-                    .as_ref()
-                    .is_some_and(|path| !this.links(cx).iter().any(|l| &l.path == path))
-                {
+                if this.selected.as_ref().is_some_and(|path| {
+                    if this.active.is_none() {
+                        !this.store.read(cx).documents().contains(path)
+                    } else {
+                        !this.links(cx).iter().any(|l| &l.path == path)
+                    }
+                }) {
                     this.selected = None;
                     this.mode = Some(Mode::Browse);
                     this.input_watch = None;
                     this.inline = None;
                 }
                 this.load_widths(cx);
-                this.scan_files(cx);
+                if !this
+                    .links(cx)
+                    .iter()
+                    .map(|l| (&l.path, l.detached))
+                    .eq(this.scanned.iter().map(|(p, d)| (p, *d)))
+                {
+                    this.scan_files(cx);
+                }
                 cx.notify();
             })
             .detach();
             Self {
+                owner,
+                sizes: HashMap::new(),
+                walk: None,
                 workspace,
                 store,
                 focus,
@@ -208,7 +230,9 @@ impl Panel {
                 message: String::new(),
                 request: 0,
                 scan: 0,
+                scanned: Vec::new(),
                 row_height: theme::h_row(),
+                name_width: theme::col_name(),
                 horizontal: gpui::ScrollHandle::new(),
                 scroll: gpui::ScrollHandle::new(),
             }
@@ -262,8 +286,18 @@ impl Panel {
     fn detached(&self, path: &std::path::Path, cx: &App) -> bool {
         self.links(cx).iter().any(|l| l.path == path && l.detached)
     }
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.active.is_none() {
+            self.discover(cx);
+        }
+        self.scan_files(cx);
+        cx.notify();
+    }
+
     fn scan_files(&mut self, cx: &mut Context<Self>) {
         self.scan += 1;
+        self.walk = None;
+        self.sizes.clear();
         let scan = self.scan;
         let file = self.source(cx);
         let paths: Vec<_> = self
@@ -271,6 +305,7 @@ impl Panel {
             .iter()
             .map(|l| (l.path.clone(), l.detached))
             .collect();
+        self.scanned.clone_from(&paths);
         if paths.is_empty() {
             self.details.clear();
             return;
@@ -304,9 +339,66 @@ impl Panel {
                 let _ = this.update(cx, |this, cx| {
                     if this.scan == scan {
                         this.details = details;
+                        this.measure_folders(cx);
+                        if crate::tags::on(cx)
+                            && let Some(store) = crate::tags::TagStore::try_global(cx)
+                        {
+                            let paths = this
+                                .details
+                                .iter()
+                                .filter(|(_, e)| e.is_some())
+                                .map(|(p, _)| p.clone())
+                                .collect();
+                            store.update(cx, |store, cx| store.appeared(paths, cx));
+                        }
                         cx.notify();
                     }
                 });
+            }
+        })
+        .detach();
+    }
+
+    fn measure_folders(&mut self, cx: &mut Context<Self>) {
+        if !crate::explorer::sizes::enabled(cx) {
+            return;
+        }
+        let paths: Vec<_> = self
+            .details
+            .iter()
+            .filter(|(_, entry)| entry.as_ref().is_some_and(arke_core::Entry::is_dir_like))
+            .map(|(path, _)| path.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let fs = Arc::clone(&owner.read(cx).services.fs);
+        let (tx, rx) = flume::unbounded();
+        let scan = self.scan;
+        self.walk = Some(crate::explorer::sizes::TotalWalk::start_each(
+            paths,
+            fs,
+            cx,
+            move |path, size| {
+                let _ = tx.send((path, size));
+            },
+        ));
+        cx.spawn(async move |this, cx| {
+            while let Ok(item) = rx.recv_async().await {
+                let more = this.update(cx, |s, cx| {
+                    if s.scan != scan {
+                        return false;
+                    }
+                    s.sizes.extend(std::iter::once(item).chain(rx.try_iter()));
+                    cx.notify();
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
             }
         })
         .detach();
@@ -355,23 +447,30 @@ impl Panel {
         self.request += 1;
         self.details.clear();
         self.scroll = gpui::ScrollHandle::new();
-        self.scan_files(cx);
-        cx.notify();
+        self.refresh(cx);
     }
 
     fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let _ = self
-            .workspace
-            .update(cx, |ws, cx| ws.go_in_history(true, w, cx));
+            .owner
+            .update(cx, |e, cx| e.go_back(&crate::explorer::GoBack, w, cx));
     }
     fn forward(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let _ = self
-            .workspace
-            .update(cx, |ws, cx| ws.go_in_history(false, w, cx));
+            .owner
+            .update(cx, |e, cx| e.go_forward(&crate::explorer::GoForward, w, cx));
     }
-    fn up(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn up(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.active == self.root(cx) {
-            self.back(w, cx);
+            if let Some(file) = self.source(cx)
+                && let Some((parent, name)) = arke_core::path::folder_and_name(&file)
+            {
+                let _ = self.owner.update(cx, |e, cx| {
+                    e.navigate_selecting(parent, arke_core::NavKind::New, Some(name.into()), cx);
+                });
+            } else {
+                self.back(w, cx);
+            }
             return;
         }
         if let Some(id) = self.active {
@@ -699,6 +798,16 @@ impl Panel {
     }
 
     fn open_selected(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active.is_none()
+            && let Some(file) = &self.selected
+        {
+            if let Some(view) = self.owner.upgrade() {
+                let _ = self.workspace.update(cx, |_, cx| {
+                    Location::open_file(&view, file.clone(), None, None, true, w, cx)
+                });
+            }
+            return;
+        }
         if let Some(id) = self.child {
             self.go(Some(id), w, cx);
         } else if let Some(path) = self.selected.clone() {
@@ -711,12 +820,11 @@ impl Panel {
             return;
         }
         let key = e.keystroke.key.as_str();
-        if self.workspace.upgrade().is_some_and(|ws| {
-            ws.read(cx)
-                .active_view()
-                .clone()
-                .update(cx, |e, c| e.reference_key(key, c))
-        }) {
+        if self
+            .owner
+            .update(cx, |e, c| e.reference_key(key, c))
+            .unwrap_or(false)
+        {
             cx.stop_propagation();
             return;
         }
@@ -737,7 +845,16 @@ impl Panel {
                 "v" if ctrl => self.paste(cx),
                 "a" if ctrl => self.select_all(cx),
                 "enter" if e.keystroke.modifiers.alt => self.properties(w, cx),
+                "space" if self.stick_selected(cx) => (),
                 "space" => self.preview(w, cx),
+                "escape"
+                    if self
+                        .owner
+                        .update(cx, |e, cx| e.stop_sticking(cx))
+                        .unwrap_or(false) =>
+                {
+                    ()
+                }
                 "escape" => {
                     self.marked.clear();
                     self.selected = None;
@@ -752,11 +869,13 @@ impl Panel {
                 "enter" => self.open_selected(w, cx),
                 "delete" if self.child.is_some() => self.start(Mode::Delete, w, cx),
                 "delete" => self.remove(cx),
-                "f2" if self.selected.is_some() => self.start(Mode::Alias, w, cx),
+                "f2" if self.active.is_some() && self.selected.is_some() => {
+                    self.start(Mode::Alias, w, cx)
+                }
                 "f2" if self.child.is_some() || self.active.is_some() => {
                     self.start(Mode::Rename, w, cx);
                 }
-                "f5" => self.scan_files(cx),
+                "f5" => self.refresh(cx),
                 "n" if e.keystroke.modifiers.control && e.keystroke.modifiers.shift => {
                     self.start(Mode::New, w, cx);
                 }

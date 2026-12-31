@@ -8,7 +8,7 @@
 
 use super::{
     attributes::{Attributes, Range},
-    portable,
+    document, portable,
 };
 use crate::json_store::{self, JsonFile, JsonStore, Parsed};
 use crate::workspace::Renames;
@@ -57,6 +57,8 @@ pub(super) struct Catalog {
     pub(super) next: Id,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registered: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<super::Pin>,
     #[serde(default)]
     pub widths: BTreeMap<String, u16>,
     pub folders: BTreeMap<Id, Folder>,
@@ -277,6 +279,7 @@ pub(super) enum Edit {
 #[derive(Default)]
 pub(super) struct Store {
     pub data: Catalog,
+    pub library: super::library::Library,
     file: JsonFile<Catalog>,
     pending: Vec<Renames>,
     pub(super) document: Option<portable::Document>,
@@ -297,7 +300,9 @@ pub(crate) fn follow_moves(pairs: &[(PathBuf, PathBuf)], cx: &mut App) {
     if pairs.is_empty()
         || (store.read(cx).ready()
             && store.read(cx).data.folders.is_empty()
-            && store.read(cx).data.registered.is_empty())
+            && store.read(cx).data.registered.is_empty()
+            && store.read(cx).data.pins.is_empty()
+            && store.read(cx).documents().is_empty())
     {
         return;
     }
@@ -370,10 +375,23 @@ impl Store {
     }
 
     fn apply_moves(&mut self, moves: Renames, cx: &mut Context<Self>) {
-        let changed = self.data.follow(&moves);
-        if self.follow_registered(&moves, cx) || changed {
-            cx.emit(moves);
+        let mut changed = self.data.follow(&moves);
+        let discovered = self.library.follow(&moves);
+        for pin in &mut self.data.pins {
+            if let Some(new) = pin.source.as_deref().and_then(|p| moves.rebased(p)) {
+                if pin.id == document::ROOT {
+                    pin.name = document::title(&new);
+                }
+                pin.source = Some(new);
+                changed = true;
+            }
+        }
+        changed |= self.follow_registered(&moves, cx);
+        if changed {
             json_store::changed(self, cx);
+        }
+        if changed || discovered {
+            cx.emit(moves);
             cx.notify();
         }
     }
@@ -391,7 +409,9 @@ impl Store {
         }
         if let Some(doc) = &self.document {
             doc.save(self.data.clone(), cx);
+            self.publish_outline(cx);
         } else {
+            self.sync_pins(None, cx);
             json_store::changed(self, cx);
         }
         cx.notify();

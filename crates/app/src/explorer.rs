@@ -145,7 +145,7 @@ pub(crate) use facts::fixed_by_path;
 pub(crate) use icons::IconSize;
 // The icon sizes' Ctrl+wheel and pinch steps, which the Recycle Bin's views take too (#1042).
 pub(crate) use icons::{ZoomList, ZoomTarget, zoom as icon_zoom};
-pub(crate) use layout::{SharedPreview, col_gap, shared_preview};
+pub(crate) use layout::{SharedPreview, col_gap, row_pad_l, row_pad_r, shared_preview};
 #[cfg(any(windows, test))]
 pub(crate) use menu::learn_warmed_menu;
 pub(crate) use menu::{Pack, app_name, open_in_file_manager_label};
@@ -175,7 +175,7 @@ pub(crate) use preview::{PreviewBody, PreviewData};
 pub(crate) use preview::{Saved, saved_since, take_built_rows_for_test};
 pub(crate) use selection::{OnRelease, press_selection, release_selection};
 pub(crate) use top_bar::{
-    AdminAlone, TitleLayout, page_search_row, tabs_in_title_bar, title_name_width,
+    AdminAlone, TitleLayout, page_search_row, pane_row, tabs_in_title_bar, title_name_width,
     title_search_place,
 };
 
@@ -183,11 +183,12 @@ pub(crate) use top_bar::{
 pub(crate) use bar_layout::edit_layout_button;
 pub(crate) use confirm::{ConfirmButton, ConfirmKeys, confirm_keys};
 // What the Properties window asks before and after a rename, as the list does.
+pub(crate) use checks::item_group;
 pub(crate) use confirm::{admin_item, extension_changed};
 pub(crate) use conflicts::Answers;
 #[cfg(test)]
 pub(crate) use conflicts::Choice;
-pub(crate) use details::text_width;
+pub(crate) use details::{details_header, text_cell, text_width};
 pub(crate) use header::{ColumnList, Divider, Measure, Resizing, SortedBy, label_cell};
 pub(crate) use marquee::{
     Ground, ListBounds, Marquee, MarqueeList, Tiles, beside_text, drawn_height, lines_between,

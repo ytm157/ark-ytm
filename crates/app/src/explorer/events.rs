@@ -348,6 +348,9 @@ impl Explorer {
                 let Some(model) = self.model.as_mut().filter(|m| m.generation == generation) else {
                     return;
                 };
+                if complete && !cached {
+                    crate::workspace::virtual_folders::listed(&path, &entries, cx);
+                }
                 let outcome = model.set_snapshot(entries, sorted_by, complete);
                 self.hidden_count = hidden_count;
                 self.showing_cached = cached;
@@ -444,6 +447,7 @@ impl Explorer {
         let Some(model) = self.model.as_mut().filter(|m| m.generation == generation) else {
             return;
         };
+        crate::workspace::virtual_folders::changed_entries(&model.path, &delta, cx);
         if model.delta_too_big(&delta) {
             self.merge_in_background(generation, delta, cx);
             return;

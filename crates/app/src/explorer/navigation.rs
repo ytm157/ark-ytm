@@ -1030,6 +1030,10 @@ impl Explorer {
     }
 
     pub(crate) fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(here) = &self.virtual_folder {
+            here.panel.update(cx, |p, cx| p.refresh(cx));
+            return;
+        }
         // A page over the pane is what the user sees: it is refreshed too, not only the folder
         // under it (#1881).
         if let Some(page) = self.page {
